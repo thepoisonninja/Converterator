@@ -683,12 +683,20 @@ struct ContentView: View {
             .modifier(OwnGlass())
     }
 
+    // (The macOS 26 toolbar features need Xcode 26 or later to build; with an older Xcode, as on GitHub's test
+    // Macs, the toolbar is built without them.)
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
+        #if compiler(>=6.2)
         if #available(macOS 26, *) {
             ToolbarItem(placement: .navigation) { titleView }.sharedBackgroundVisibility(.hidden)
         } else if #available(macOS 15, *) {
             ToolbarItem(placement: .navigation) { titleView }
         }
+        #else
+        if #available(macOS 15, *) {
+            ToolbarItem(placement: .navigation) { titleView }
+        }
+        #endif
         ToolbarItem(placement: .navigation) {
             Button(action: pickFiles) { Label("Add Files", systemImage: "plus") }
                 .help("Add Files… (⌘O)")
@@ -707,6 +715,7 @@ struct ContentView: View {
             Toggle(isOn: $showLog) { Label("Log", systemImage: "text.alignleft") }
                 .help("Show or Hide Log (⌘L)")
         }
+        #if compiler(>=6.2)
         if #available(macOS 26, *) {
             ToolbarSpacer(.fixed, placement: .navigation)
             // Its own button, not joined to Log's (macOS 26 draws neighbouring toolbar buttons as one capsule).
@@ -717,6 +726,9 @@ struct ContentView: View {
         if #available(macOS 26, *) {
             ToolbarSpacer(.flexible)
         }
+        #else
+        ToolbarItem(placement: .navigation) { libraryButton }
+        #endif
         ToolbarItemGroup(placement: .primaryAction) {
             if c.isRunning {
                 Menu("Pause") {
@@ -865,10 +877,14 @@ struct TitleBeforeToolbar: ViewModifier {
 /// A toolbar button drawn in its own glass circle (macOS 26), like the others.
 struct OwnGlass: ViewModifier {
     func body(content: Content) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26, *) {
             content.buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.extraLarge).labelStyle(.iconOnly)
         } else {
             content
         }
+        #else
+        content
+        #endif
     }
 }
