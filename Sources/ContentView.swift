@@ -20,6 +20,7 @@ struct ContentView: View {
     @ObservedObject private var c = Converter.shared
     @ObservedObject private var updater = UpdateChecker.shared
     @ObservedObject private var watch = WatchFolder.shared
+    @Environment(\.openWindow) private var openWindow
     @State private var dropTargeted = false
     @State private var patchTargeted = false
     @State private var showLog = false
@@ -631,6 +632,8 @@ struct ContentView: View {
                 .disabled(c.isRunning || c.jobs.isEmpty)
             Toggle(isOn: $showLog) { Label("Log", systemImage: "text.alignleft") }
                 .help("Show or Hide Log (⌘L)")
+            Button { openWindow.library(LibraryNav.shared.page ?? .overview) } label: { Label("Library", systemImage: "books.vertical") }
+                .help("Open the Library: the Library Report, Check Against Redump, Check for Damage and Clean Up Originals (⇧⌘L)")
         }
         ToolbarItemGroup(placement: .primaryAction) {
             if c.isRunning {
