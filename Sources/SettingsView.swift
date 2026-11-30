@@ -13,12 +13,18 @@ struct SettingsView: View {
     @ObservedObject private var patches = PatchLibrary.shared
     @ObservedObject private var watch = WatchFolder.shared
     @AppStorage("menuBarProgress") private var menuBarProgress = true
+    @ObservedObject private var covers = CoverStore.shared
 
     var body: some View {
         Form {
             Section("Finder") {
                 Toggle("Start converting right away", isOn: $c.startFromFinder)
                 Text("For files sent with Convert with Converterator in Finder's right-click menu (under Quick Actions or Services). Turned off, they're just added to the list.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Covers") {
+                Toggle("Show covers in the list and the Library", isOn: $covers.enabled)
+                Text("Each game's box art, found by its Redump name and downloaded once from libretro's thumbnail collection (the one RetroArch uses). Only the picture's name is sent.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("While converting") {

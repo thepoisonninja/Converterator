@@ -1174,6 +1174,196 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
         c.csoFormat = .automatic; c.outputFormat = .chd; c.verify = false
         c.clearAll()
 
+        // MARK: Other disc image formats
+        section("CloneCD, Alcohol, DiscJuggler, Nero and cdrdao images")
+        do {
+            let di = W.appendingPathComponent("images"); try? fm.createDirectory(at: di, withIntermediateDirectories: true)
+            let chdman = Converter.findTool("chdman")!
+            func le16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF)] }
+            func le32(_ v: Int) -> [UInt8] { (0..<4).map { UInt8(truncatingIfNeeded: v >> (8 * $0)) } }
+            func le64(_ v: Int) -> [UInt8] { (0..<8).map { UInt8(truncatingIfNeeded: v >> (8 * $0)) } }
+            let data = try! Data(contentsOf: F.appendingPathComponent("cd/game.bin"))   // "Good Game (USA)" in the test DAT
+            let n = data.count / 2352
+            let audio = Data((0..<(2352 * 300)).map { UInt8(truncatingIfNeeded: $0 &* 13 &+ 5) })
+            let silence = Data(count: 2352 * 150)
+            func extracted(_ chd: URL) -> [String: Data] {
+                let out = W.appendingPathComponent("images-x/\(UUID().uuidString)"); try? fm.createDirectory(at: out, withIntermediateDirectories: true)
+                let p = Process(); p.executableURL = chdman; p.arguments = ["extractcd", "-i", chd.path, "-o", out.appendingPathComponent("x.cue").path, "-sb"]
+                p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+                try? p.run(); p.waitUntilExit()
+                var r: [String: Data] = [:]
+                for f in (try? fm.contentsOfDirectory(at: out, includingPropertiesForKeys: nil)) ?? [] { r[f.lastPathComponent] = try? Data(contentsOf: f) }
+                return r
+            }
+            let index = RedumpDB.load(F.appendingPathComponent("redump.dat")) ?? RedumpIndex()
+
+            // CloneCD: one data track, then an audio track with its pregap in the .img
+            let ccd = di.appendingPathComponent("Clone Game.ccd")
+            try? (data + silence + audio).write(to: di.appendingPathComponent("Clone Game.img"))
+            try? "[CloneCD]\r\nVersion=3\r\n[Disc]\r\nTocEntries=5\r\nSessions=1\r\n[TRACK 1]\r\nMODE=2\r\nINDEX 1=0\r\n[TRACK 2]\r\nMODE=0\r\nINDEX 0=\(n)\r\nINDEX 1=\(n + 150)\r\n"
+                .write(to: ccd, atomically: true, encoding: .utf8)
+            let ccdTracks = (try? DiscImages.tracks(ccd)) ?? []
+            check(DiscImages.cueSheet(ccdTracks, trackName: { "T\($0).bin" })
+                  == "FILE \"T1.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\nFILE \"T2.bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n",
+                  "CloneCD: tracks and the audio track's pregap read from the .ccd", ccdTracks.map { "\($0)" }.joined(separator: "\n"))
+            let ccdCue = try? DiscImages.rewrite(ccd, name: "Clone Game", into: W.appendingPathComponent("images-x/ccd-cue"))
+            let ccdT1 = W.appendingPathComponent("images-x/ccd-cue/Clone Game (Track 1).bin")
+            check(ccdCue != nil && RedumpResult.check(tracks: [ccdT1], index: index) { _ in }.isMatch,
+                  "CloneCD: rewritten in Redump's layout, so its data track matches Redump")
+            c.clearAll(); c.add([di.appendingPathComponent("Clone Game.img")])
+            check(c.jobs.map(\.url.lastPathComponent) == ["Clone Game.ccd"], "adding the .img adds its .ccd")
+            jobs = await runBatch([ccd])
+            let ccdOut = extracted(di.appendingPathComponent("Clone Game.chd"))
+            check(job(jobs, "Clone Game.ccd")?.state == .done && ccdOut["x (Track 1).bin"] == data && ccdOut["x (Track 2).bin"] == silence + audio,
+                  "CloneCD becomes a CHD holding the same tracks", job(jobs, "Clone Game.ccd")?.detail ?? "")
+            check(Set(Converter.sourceFiles(for: ccd).map(\.lastPathComponent)) == ["Clone Game.ccd", "Clone Game.img"],
+                  "its originals are the .ccd and .img (for Move to Trash and Clean Up)")
+            try? "[CloneCD]\nVersion=3\n[Disc]\nSessions=2\n[TRACK 1]\nMODE=2\nINDEX 1=0\n".write(to: di.appendingPathComponent("Two Sessions.ccd"), atomically: true, encoding: .utf8)
+            try? data.write(to: di.appendingPathComponent("Two Sessions.img"))
+            jobs = await runBatch([di.appendingPathComponent("Two Sessions.ccd")])
+            check(job(jobs, "Two Sessions.ccd")?.state == .failed && job(jobs, "Two Sessions.ccd")?.detail.contains("sessions") == true,
+                  "a multi-session CloneCD image is refused with a reason", job(jobs, "Two Sessions.ccd")?.detail ?? "")
+
+            // Alcohol: sectors with 96 bytes of subchannel after each; the audio track's pregap isn't stored
+            let sub = Data(repeating: 0xEE, count: 96)
+            var mdf = Data()
+            for s in 0..<n { mdf += data[(s * 2352)..<((s + 1) * 2352)] + sub }
+            for s in 0..<300 { mdf += audio[(s * 2352)..<((s + 1) * 2352)] + sub }
+            try? mdf.write(to: di.appendingPathComponent("Alcohol Game.mdf"))
+            var mds = [UInt8](repeating: 0, count: 0x58)
+            mds.replaceSubrange(0..<16, with: Array("MEDIA DESCRIPTOR".utf8)); mds[0x10] = 1; mds[0x11] = 5
+            mds.replaceSubrange(0x14..<0x16, with: le16(1)); mds.replaceSubrange(0x50..<0x54, with: le32(0x58))
+            let blocksAt = 0x58 + 0x18, extrasAt = blocksAt + 3 * 0x50, footerAt = extrasAt + 3 * 8, nameAt = footerAt + 16
+            mds += le32(-150) + le32(n + 450) + le16(1) + [3, 1] + le16(1) + le16(2) + le32(0) + le32(blocksAt)
+            var lead = [UInt8](repeating: 0, count: 0x50); lead[4] = 0xA0; mds += lead
+            func block(_ mode: UInt8, _ point: UInt8, _ extra: Int, _ plba: Int, _ offset: Int) -> [UInt8] {
+                var b = [UInt8](repeating: 0, count: 0x50)
+                b[0] = mode; b[1] = 8; b[4] = point
+                b.replaceSubrange(0x0C..<0x10, with: le32(extra)); b.replaceSubrange(0x10..<0x12, with: le16(2448))
+                b.replaceSubrange(0x24..<0x28, with: le32(plba)); b.replaceSubrange(0x28..<0x30, with: le64(offset))
+                b.replaceSubrange(0x30..<0x34, with: le32(1)); b.replaceSubrange(0x34..<0x38, with: le32(footerAt))
+                return b
+            }
+            mds += block(0xEC, 1, extrasAt + 8, 0, 0) + block(0xA9, 2, extrasAt + 16, n + 150, n * 2448)
+            mds += le32(0) + le32(0) + le32(0) + le32(n) + le32(150) + le32(300)
+            mds += le32(nameAt) + [0] + [UInt8](repeating: 0, count: 11) + Array("*.mdf".utf8) + [0]
+            let mdsURL = di.appendingPathComponent("Alcohol Game.mds")
+            try? Data(mds).write(to: mdsURL)
+            let mdsTracks = (try? DiscImages.tracks(mdsURL)) ?? []
+            check(DiscImages.cueSheet(mdsTracks, trackName: { "T\($0).bin" })
+                  == "FILE \"T1.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\nFILE \"T2.bin\" BINARY\n  TRACK 02 AUDIO\n    PREGAP 00:02:00\n    INDEX 01 00:00:00\n",
+                  "Alcohol: tracks read from the .mds (the lead-in entry skipped, the unstored pregap kept as PREGAP)",
+                  mdsTracks.map { "\($0)" }.joined(separator: "\n"))
+            c.clearAll(); c.add([di.appendingPathComponent("Alcohol Game.mdf")])
+            check(c.jobs.map(\.url.lastPathComponent) == ["Alcohol Game.mds"], "adding the .mdf adds its .mds")
+            jobs = await runBatch([mdsURL])
+            let mdsOut = extracted(di.appendingPathComponent("Alcohol Game.chd"))
+            check(job(jobs, "Alcohol Game.mds")?.state == .done && mdsOut["x (Track 1).bin"] == data && mdsOut["x (Track 2).bin"] == audio,
+                  "Alcohol becomes a CHD holding the same tracks, without the subchannel data", job(jobs, "Alcohol Game.mds")?.detail ?? "")
+            let cut = di.appendingPathComponent("Cut Short.mds")
+            try? Data(mds).write(to: cut); try? mdf.prefix(2448 * 10).write(to: di.appendingPathComponent("Cut Short.mdf"))
+            jobs = await runBatch([cut])
+            check(job(jobs, "Cut Short.mds")?.state == .failed && job(jobs, "Cut Short.mds")?.detail.contains("shorter") == true,
+                  "an incomplete .mdf fails with a reason", job(jobs, "Cut Short.mds")?.detail ?? "")
+
+            // DiscJuggler: two sessions (an audio track, then a Mode 2 data track in 2336-byte sectors), pregaps stored
+            let mode2 = Data((0..<(2336 * 550)).map { UInt8(truncatingIfNeeded: $0 &* 7 &+ 1) })
+            let session1 = silence + audio
+            func header() -> [UInt8] { [0xFF, 0xFF, 0, 0, 1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0x64, 5, 0x2A, 2, 0] + [UInt8](repeating: 0, count: 29) + le16(0x98) }
+            func track(_ mode: Int, _ number: Int, _ session: Int, _ start: Int, _ length: Int, _ readMode: Int) -> [UInt8] {
+                header() + le16(2) + le32(150) + le32(length - 150) + le32(0) + [0, 0] + le32(mode) + le32(0) + le32(session) + le32(number)
+                    + le32(start) + le32(length) + [UInt8](repeating: 0, count: 16) + le32(readMode) + le32(mode == 0 ? 0 : 4)
+                    + [UInt8](repeating: 0, count: 9 + 12 + 4 + 99)
+            }
+            func sessionBlock(_ tracks: Int) -> [UInt8] { [0, UInt8(tracks)] + [UInt8](repeating: 0, count: 7) + [1, 0, 0, 0, 0xFF, 0xFF] }
+            var descriptor: [UInt8] = [2] + sessionBlock(1) + track(0, 0, 0, 0, 450, 2) + sessionBlock(1) + track(2, 1, 1, 11850, 550, 1) + sessionBlock(0)
+            descriptor += header() + le32(12400) + [0] + [UInt8](repeating: 0, count: 0x5F - 0x35 - 8) + le32(0x80000006)
+            descriptor += le32(descriptor.count + 4)
+            let cdi = di.appendingPathComponent("Juggler Game.cdi")
+            try? (session1 + mode2 + Data(descriptor)).write(to: cdi)
+            let cdiTracks = (try? DiscImages.tracks(cdi)) ?? []
+            check(DiscImages.cueSheet(cdiTracks, trackName: { "T\($0).bin" })
+                  == "FILE \"T1.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\nFILE \"T2.bin\" BINARY\n  TRACK 02 MODE2/2336\n    PREGAP 02:34:00\n    INDEX 01 00:00:00\n",
+                  "DiscJuggler: tracks read from the descriptor; the gap between sessions kept as PREGAP so the data stays at its address",
+                  cdiTracks.map { "\($0)" }.joined(separator: "\n"))
+            jobs = await runBatch([cdi])
+            let info = tags(di.appendingPathComponent("Juggler Game.chd"))
+            let cdiOut = extracted(di.appendingPathComponent("Juggler Game.chd"))
+            check(job(jobs, "Juggler Game.cdi")?.state == .done && info.contains("FRAMES:300 PREGAP:0") && info.contains("FRAMES:400 PREGAP:11550")
+                  && cdiOut["x (Track 1).bin"] == audio && cdiOut["x (Track 2).bin"].map { $0.suffix(2336 * 400) } == mode2.suffix(2336 * 400),
+                  "DiscJuggler becomes a CHD with each track's data, and the data track at the same address (11,850)",
+                  (job(jobs, "Juggler Game.cdi")?.detail ?? "") + "\n" + info)
+
+            // Nero and cdrdao: chdman reads them itself
+            try? data.write(to: di.appendingPathComponent("toc game.bin"))
+            try? "CD_ROM_XA\n\nTRACK MODE2_RAW\nDATAFILE \"toc game.bin\" \(DiscImages.msf(n))\n".write(to: di.appendingPathComponent("Toc Game.toc"), atomically: true, encoding: .utf8)
+            check(Converter.sourceFiles(for: di.appendingPathComponent("Toc Game.toc")).map(\.lastPathComponent) == ["Toc Game.toc", "toc game.bin"],
+                  "a .toc's data files are its originals")
+            jobs = await runBatch([di.appendingPathComponent("Toc Game.toc")])
+            check(job(jobs, "Toc Game.toc")?.state == .done && extracted(di.appendingPathComponent("Toc Game.chd")).values.contains(data),
+                  "a cdrdao .toc becomes a CHD", job(jobs, "Toc Game.toc")?.detail ?? "")
+            try? Data(repeating: 1, count: 4096).write(to: di.appendingPathComponent("Old Nero.nrg"))
+            c.clearAll(); c.add([di])
+            check(Set(c.jobs.map { $0.url.pathExtension }) == ["ccd", "mds", "cdi", "toc", "nrg"], "a folder scan picks up all five formats (and not the .img, .mdf or .bin)",
+                  c.jobs.map(\.url.lastPathComponent).joined(separator: ", "))
+            c.clearAll()
+        }
+
+        // MARK: Device profiles, the running total, covers
+        section("Device profiles, the running total and covers")
+        do {
+            let saved = (c.outputFormat, c.organizeBySystem, c.systemFolderStyle, c.makeM3U, c.verify, c.retroArchPlaylists, c.csoFormat, c.pbpFolders)
+            for p in DeviceProfile.allCases {
+                p.apply(to: c)
+                check(DeviceProfile.current(c) == p, "“\(p.label)” sets its options, and they're shown as that profile",
+                      "\(String(describing: DeviceProfile.current(c)))")
+            }
+            DeviceProfile.steamDeck.apply(to: c)
+            check(c.outputFormat == .chd && c.systemFolderStyle == .esde && c.organizeBySystem && ArtworkDownload.shared.frontend == .esde,
+                  "Steam Deck: CHD, ES-DE folder names, and Download Artwork for ES-DE")
+            DeviceProfile.ps2.apply(to: c)
+            check(c.outputFormat == .cso && c.csoFormat == .zso, "PS2: ZSO for Open PS2 Loader")
+            c.verify = false
+            check(DeviceProfile.current(c) == nil, "changing an option afterwards shows no profile")
+            (c.outputFormat, c.organizeBySystem, c.systemFolderStyle, c.makeM3U, c.verify, c.retroArchPlaylists, c.csoFormat, c.pbpFolders) = saved
+
+            // The running total
+            let before = LifetimeStats.load() ?? LifetimeStats()
+            let st = workspace("stats", from: F, ["cd/game.cue", "cd/game.bin"], into: W)
+            jobs = await runBatch([st.appendingPathComponent("game.cue")])
+            let after = LifetimeStats.load() ?? LifetimeStats()
+            check(job(jobs, "stats/game.cue")?.state == .done && after.games == before.games + 1 && after.bytesIn > before.bytesIn && after.bytesOut > before.bytesOut,
+                  "a converted game is added to the running total (\(after.games) so far)", after.sentence)
+            jobs = await runBatch([st.appendingPathComponent("game.cue")])
+            check((LifetimeStats.load() ?? LifetimeStats()).games == after.games, "a game whose CHD was already there isn't counted again")
+            check(after.sentence.hasPrefix("Converterator has converted \(after.games) game"), "the Overview's sentence", after.sentence)
+
+            // Covers
+            let store = CoverStore.shared
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
+                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            let png = rep.representation(using: .png, properties: [:])!
+            final class Count: @unchecked Sendable { let lock = NSLock(); var n = 0; func add() { lock.lock(); n += 1; lock.unlock() } ; var value: Int { lock.lock(); defer { lock.unlock() }; return n } }
+            let fetched = Count()
+            store.fetch = { u in fetched.add(); return u.lastPathComponent == "Armored%20Core%20(USA).png" || u.path.hasSuffix("Armored Core (USA).png") ? png : nil }
+            let psx = Systems.byID("psx")!
+            store.enabled = false
+            check(store.image(system: psx, name: "Armored Core (USA)") == nil && store.isIdle && fetched.value == 0, "with covers off, nothing is downloaded")
+            store.enabled = true
+            _ = store.image(system: psx, name: "Armored Core (USA)")
+            _ = store.image(system: psx, name: "Nothing Here (USA)")
+            for _ in 0..<50 where !store.isIdle || fetched.value == 0 { try? await Task.sleep(for: .milliseconds(100)) }
+            try? await Task.sleep(for: .milliseconds(200))
+            check(store.image(system: psx, name: "Armored Core (USA)") != nil
+                  && exists(CoverStore.file(CoverStore.key(psx, "Armored Core (USA)"))), "with covers on, a cover is downloaded once and kept in the app's Covers folder")
+            let n = fetched.value
+            _ = store.image(system: psx, name: "Nothing Here (USA)")
+            try? await Task.sleep(for: .milliseconds(300))
+            check(fetched.value == n && exists(CoverStore.missesFile), "a game with no cover isn't asked for again", "\(n) → \(fetched.value)")
+            store.enabled = false
+            store.fetch = FrontendMedia.download
+        }
+
         // MARK: Xbox XISO
         section("Xbox XISO")
         do {

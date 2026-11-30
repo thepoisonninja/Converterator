@@ -128,8 +128,12 @@ enum FrontendMedia {
     /// A game's cover as a PNG, trying each of its names. In the collection some pictures are links to another
     /// one (a text file naming it), which are followed.
     nonisolated static func cover(for game: Game, fetch: Fetch) async -> Data? {
-        for name in lookupNames(game.lookup) {
-            let url = coverURL(system: game.system, name: name)
+        await cover(system: game.system, lookup: game.lookup, fetch: fetch)
+    }
+
+    nonisolated static func cover(system: GameSystem, lookup: String, fetch: Fetch) async -> Data? {
+        for name in lookupNames(lookup) {
+            let url = coverURL(system: system, name: name)
             guard var data = await fetch(url) else { continue }
             if !isPNG(data), data.count < 512, let target = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
                target.lowercased().hasSuffix(".png"), !target.contains("..") {

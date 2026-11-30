@@ -511,6 +511,7 @@ struct LibraryView: View {
     @ObservedObject private var m = Library.shared
     @ObservedObject private var c = Converter.shared
     @ObservedObject private var redump = RedumpDB.shared
+    @ObservedObject private var covers = CoverStore.shared
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var missingFilter = ""
@@ -554,6 +555,9 @@ struct LibraryView: View {
         List {
             if page == .overview {
             Section {
+                if let stats = LifetimeStats.load(), stats.games > 0 {
+                    Label(stats.sentence, systemImage: "chart.bar.fill").foregroundStyle(.secondary)
+                }
                 row("CHDs", "\(r.chds.count) · \(formatBytes(r.chdBytes))")
                 if !redump.index.isEmpty {
                     row("Named as in Redump", "\(r.redumpNamed) of \(r.chds.count)")
@@ -744,10 +748,33 @@ struct LibraryView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 TextField("Filter missing games, e.g. “USA” or “Final Fantasy”", text: $missingFilter)
                     .textFieldStyle(.roundedBorder)
+                if !covers.enabled {
+                    HStack {
+                        Text("Show the covers of the games you have? They're downloaded from libretro's thumbnail collection, once each.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Show Covers") { covers.enabled = true }
+                    }
+                }
                 ForEach(r.completeness) { c in
                     let words = missingFilter.lowercased().split(separator: " ").map(String.init)
                     let shown = words.isEmpty ? c.missing : c.missing.filter { g in let l = g.lowercased(); return words.allSatisfy { l.contains($0) } }
                     DisclosureGroup {
+                        if covers.enabled, let system = Systems.byID(c.id), !c.have.isEmpty {
+                            Text("You have").font(.caption).foregroundStyle(.secondary)
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {
+                                ForEach(c.have.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.prefix(300), id: \.self) { g in
+                                    VStack(spacing: 4) {
+                                        CoverThumb(system: system, name: g, size: 88)
+                                        Text(LibraryReport.plainTitle(g)).font(.caption2).lineLimit(2).multilineTextAlignment(.center)
+                                    }
+                                    .help(g)
+                                    .contextMenu { if let f = c.have[g] { Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([f]) } } }
+                                }
+                            }
+                            more(c.have.count, limit: 300)
+                            Text("Missing").font(.caption).foregroundStyle(.secondary)
+                        }
                         if shown.isEmpty { Text(c.missing.isEmpty ? "You have all of them." : "No missing game matches the filter.").foregroundStyle(.secondary) }
                         ForEach(shown.prefix(300), id: \.self) { Text($0).lineLimit(1).truncationMode(.middle) }
                         more(shown.count, limit: 300)

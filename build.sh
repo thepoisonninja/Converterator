@@ -203,7 +203,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
       <key>CFBundleTypeRole</key><string>Viewer</string>
       <key>LSHandlerRank</key><string>Alternate</string>
       <key>CFBundleTypeExtensions</key>
-      <array><string>pbp</string><string>cue</string><string>bin</string><string>gdi</string><string>iso</string><string>chd</string><string>zip</string><string>7z</string><string>rar</string><string>ecm</string><string>gcm</string><string>wbfs</string><string>ciso</string><string>gcz</string><string>wia</string><string>rvz</string></array>
+      <array><string>pbp</string><string>cue</string><string>bin</string><string>gdi</string><string>iso</string><string>chd</string><string>zip</string><string>7z</string><string>rar</string><string>ecm</string><string>gcm</string><string>wbfs</string><string>ciso</string><string>gcz</string><string>wia</string><string>rvz</string><string>ccd</string><string>img</string><string>mds</string><string>mdf</string><string>cdi</string><string>nrg</string><string>toc</string></array>
     </dict>
   </array>
   <key>NSAppTransportSecurity</key>

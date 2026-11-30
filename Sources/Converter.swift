@@ -196,7 +196,8 @@ final class Converter: ObservableObject {
     // MARK: Queue
 
     /// Inputs found when scanning folders. .pbp goes through PSXPackager first; the rest go straight to chdman.
-    nonisolated static let inputExtensions: Set<String> = ["pbp", "cue", "gdi", "iso", "gcm", "wbfs", "ciso", "gcz", "wia"]
+    nonisolated static let inputExtensions: Set<String> = ["pbp", "cue", "gdi", "iso", "gcm", "wbfs", "ciso", "gcz", "wia",
+                                                           "ccd", "mds", "cdi", "nrg", "toc"]
     /// .chd files are extracted back to BIN/CUE, GDI or ISO. Only when added one by one: a folder scan
     /// never picks them up, so re-adding a converted folder doesn't unpack every CHD in it.
     nonisolated static let extractExtensions: Set<String> = ["chd", "rvz"]
@@ -219,6 +220,11 @@ final class Converter: ObservableObject {
             } else if ext == "ecm" {
                 // An ECM-compressed track goes through the .cue that lists it, if there is one.
                 found.append(ECM.sheet(for: f) ?? f)
+            } else if ext == "mdf" || ext == "img" {
+                // An Alcohol .mdf or CloneCD .img goes through its .mds or .ccd (same name).
+                let sheet = f.deletingPathExtension().appendingPathExtension(ext == "mdf" ? "mds" : "ccd")
+                if fm.fileExists(atPath: sheet.path) { found.append(sheet) }
+                else { append("Skipped \(f.lastPathComponent): no matching .\(sheet.pathExtension) file next to it.") }
             } else if ext == "bin" {
                 // A dropped .bin means its .cue sheet (same name); folder scans pick up the .cue directly.
                 let cue = f.deletingPathExtension().appendingPathExtension("cue")
@@ -283,7 +289,7 @@ final class Converter: ObservableObject {
         PatchLibrary.shared.lookUp(newJobs.filter { $0.patch == nil && !$0.isCHD && $0.state == .queued }.map { ($0.id, $0.url) })
         // Files added mid-run join the current batch.
         if isRunning || isPaused { batchIDs += newJobs.filter { $0.state == .queued }.map(\.id) }
-        if found.isEmpty && droppedPatches.isEmpty && !urls.isEmpty { append("No .pbp, .cue, .gdi, .iso, .ecm, .chd, .zip, .7z or .rar files found in what was added.") }
+        if found.isEmpty && droppedPatches.isEmpty && !urls.isEmpty { append("No disc images (.cue, .gdi, .iso, .pbp, .ecm, .ccd, .mds, .cdi, .nrg, .toc), .chd files or archives found in what was added.") }
     }
 
     /// Sets or clears the patch for a file in the list (not while it's converting).
@@ -406,6 +412,12 @@ final class Converter: ObservableObject {
     func remove(_ id: UUID) {
         if let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].state != .working { jobs.remove(at: i) }
     }
+    /// Adds a game newly converted (not extracted, and not one whose output was already there) to the running total.
+    private func recordStats(_ j: Job) {
+        guard j.state == .done, !j.isExtraction, j.bytesIn > 0, j.bytesOut > 0, !j.detail.contains("already existed") else { return }
+        LifetimeStats.record(bytesIn: j.bytesIn, bytesOut: j.bytesOut)
+    }
+
     /// Puts one failed file back in the list to try again.
     func retry(_ id: UUID) {
         guard let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].state == .failed else { return }
@@ -626,6 +638,7 @@ final class Converter: ObservableObject {
                 else if outputFormat == .cso { await makeCSO(index: i) }
                 else if outputFormat == .xiso { await makeXISO(index: i) }
                 else if jobs[i].isExtraction { await extract(index: i) } else { await convert(index: i) }
+                if let id = last, let j = jobs.first(where: { $0.id == id }) { recordStats(j) }
             }
             isRunning = false
             if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil }
@@ -781,6 +794,33 @@ final class Converter: ObservableObject {
             if cancelRequested { return fail("Cancelled") }
         }
 
+        // CloneCD, Alcohol and DiscJuggler images are rewritten as BIN/CUE first (into a temporary folder).
+        let rewritten = fm.temporaryDirectory.appendingPathComponent("converterator-image-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: rewritten) }
+        for (i, g) in games.enumerated() where DiscImages.rewritten.contains(g.pathExtension.lowercased()) {
+            let label = "Reading \(g.lastPathComponent)"
+            update(id) { $0.detail = label + "…"; $0.progress = 0 }
+            let name = Converter.gameName(g), dir = rewritten.appendingPathComponent("\(i)")
+            let stop = StopFlag()
+            let result: Result<URL, DiscImages.Failure> = await Task.detached {
+                do {
+                    return .success(try DiscImages.rewrite(g, name: name, into: dir, progress: { p in
+                        Task { @MainActor in
+                            if self.cancelRequested { stop.set() }
+                            self.update(id) { $0.progress = p; $0.detail = "\(label) — \(Int(p * 100))%" }
+                        }
+                    }, cancelled: { stop.isSet }))
+                } catch let e as DiscImages.Failure { return .failure(e) } catch { return .failure(.init(message: error.localizedDescription)) }
+            }.value
+            if cancelRequested { return fail("Cancelled") }
+            switch result {
+            case .success(let disc):
+                games[i] = disc; usedECM = true
+                append("  read \(g.lastPathComponent) as \(disc.pathExtension.uppercased() == "ISO" ? "an ISO" : "BIN/CUE")")
+            case .failure(let e): return fail(e.message)
+            }
+        }
+
         var total = GameResult()
         var perGame: [(made: [URL], playlist: URL?, system: GameSystem?)] = []
         var extras: [URL] = []
@@ -891,7 +931,8 @@ final class Converter: ObservableObject {
                 redump = r
             }
             if cancelRequested { fail("Cancelled"); return nil }
-        } else if !isPBP, RedumpDB.shared.active, !["wbfs", "ciso", "gcz", "wia"].contains(src.pathExtension.lowercased()) {
+        } else if !isPBP, RedumpDB.shared.active, !["wbfs", "ciso", "gcz", "wia"].contains(src.pathExtension.lowercased()),
+                  !DiscImages.direct.contains(src.pathExtension.lowercased()) {   // (chdman reads Nero and cdrdao images itself)
             let index = RedumpDB.shared.index
             let single = ["iso", "gcm"].contains(src.pathExtension.lowercased())
             let tracks = single ? [src] : Array(Converter.sourceFiles(for: src).dropFirst())
@@ -1287,6 +1328,8 @@ final class Converter: ObservableObject {
             return (unpacked, unpacked)
         // ECM: expanded to a .bin a little bigger than the .ecm (temporary), then compressed.
         case "ecm": return (size * 1.2, size * 1.2)
+        // CloneCD, Alcohol, DiscJuggler: rewritten as BIN/CUE (temporary, about the same size), then compressed.
+        case "ccd", "mds", "cdi": return (size, size)
         // Extracting: known once chdman has read it. Patching: unpacked (about 2–3× the CHD), then compressed again.
         case "chd": return patched ? (size * 1.5, size * 3) : (0, 0)
         default:
@@ -1716,6 +1759,7 @@ final class Converter: ObservableObject {
     nonisolated static func trackNames(in src: URL) -> [String] {
         let ext = src.pathExtension.lowercased()
         var names: [String] = []
+        if ["ccd", "mds", "toc"].contains(ext) { return DiscImages.dataFileNames(src) }
 
         if ext == "cue" || ext == "gdi", let data = try? Data(contentsOf: src) {
             let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)

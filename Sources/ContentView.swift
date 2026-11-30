@@ -21,6 +21,7 @@ struct ContentView: View {
     @ObservedObject private var updater = UpdateChecker.shared
     @ObservedObject private var watch = WatchFolder.shared
     @Environment(\.openWindow) private var openWindow
+    @ObservedObject private var covers = CoverStore.shared
     @State private var dropTargeted = false
     @State private var patchTargeted = false
     @State private var showLog = false
@@ -262,7 +263,7 @@ struct ContentView: View {
                 } else if c.outputFormat == .xiso {
                     formatRow("Xbox games", "ISO (Redump), DVD CHD", "XISO (for xemu)")
                 } else {
-                    formatRow("CD and DVD images", "BIN/CUE, GDI, ISO, ECM", "CHD")
+                    formatRow("CD and DVD images", "BIN/CUE, GDI, ISO, ECM, CCD, MDS, CDI, NRG, TOC", "CHD")
                     formatRow("GameCube and Wii", "ISO, GCM, WBFS, CISO, GCZ, WIA", "RVZ")
                     formatRow("PS1 Classics", "PBP", "CHD")
                 }
@@ -363,6 +364,7 @@ struct ContentView: View {
             ForEach(c.jobs) { job in
                 HStack(alignment: .top, spacing: 10) {
                     icon(for: job).frame(width: 20).padding(.top, 1)
+                    if covers.enabled { CoverThumb(system: coverSystem(job), name: coverName(job)) }
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text(job.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
@@ -430,6 +432,15 @@ struct ContentView: View {
         .onDeleteCommand { removeFromList(selection) }
     }
 
+    /// The system and name to find a file's cover by: its result once converted (which may have Redump's name),
+    /// otherwise the file itself.
+    private func coverSystem(_ job: Job) -> GameSystem? {
+        if let out = job.outputs.first, let s = c.outputSystems[out.standardizedFileURL] { return s }
+        guard let tag = systemTags[job.url], !tag.isEmpty else { return nil }
+        return Systems.all.first { $0.folder == tag }
+    }
+    private func coverName(_ job: Job) -> String { Converter.gameName(job.outputs.first ?? job.url) }
+
     /// What a waiting file becomes, as shown at the end of its row.
     private func outputKind(_ job: Job) -> String {
         switch c.outputFormat {
@@ -496,6 +507,8 @@ struct ContentView: View {
                     Toggle("Put each in its own folder as EBOOT.PBP (for a PSP)", isOn: $c.pbpFolders)
                         .help("A PSP finds PlayStation games as PSP/GAME/<folder>/EBOOT.PBP. Copy the folders to PSP/GAME on the memory stick.")
                 }
+                Spacer(minLength: 0)
+                profileMenu
             }
             HStack {
                 Text("Save to:")
@@ -525,6 +538,40 @@ struct ContentView: View {
             if moreOptions { moreOptionsView.padding(.leading, 18) }
         }
         .disabled(c.isRunning)
+    }
+
+    /// "Set Up For…": one click sets the options a device needs.
+    private var profileMenu: some View {
+        let current = DeviceProfile.current(c)
+        return Menu {
+            ForEach(DeviceProfile.allCases) { p in
+                Button { setUp(p) } label: {
+                    if p == current { Label(p.label, systemImage: "checkmark") } else { Text(p.label) }
+                }
+            }
+        } label: {
+            Label(current.map { "For \($0.shortLabel)" } ?? "Set Up For…", systemImage: "slider.horizontal.3")
+        }
+        .fixedSize()
+        .help("Sets the options a device or emulator needs, such as the format and folder names, and can copy finished games straight to it.")
+    }
+
+    /// Asks, then applies a profile, and offers to choose where finished games are copied.
+    private func setUp(_ p: DeviceProfile) {
+        let a = NSAlert()
+        a.messageText = "Set up for \(p.label)?"
+        var info = p.changes.map { "• " + $0 }.joined(separator: "\n")
+        if let hint = p.copyHint { info += "\n\nFinished games can also be copied straight to the device: choose \(hint)." }
+        a.informativeText = info
+        if p.copyHint != nil { a.addButton(withTitle: "Set Up and Choose Copy Folder…") }
+        a.addButton(withTitle: "Set Up")
+        a.addButton(withTitle: "Cancel")
+        let r = a.runModal()
+        let choose = p.copyHint != nil && r == .alertFirstButtonReturn
+        let apply = choose || (p.copyHint != nil ? r == .alertSecondButtonReturn : r == .alertFirstButtonReturn)
+        guard apply else { return }
+        p.apply(to: c)
+        if choose { pickCopyDestination() }
     }
 
     /// The options that are on, in a line: "Verify · Playlists · Sort by system".
@@ -776,8 +823,8 @@ struct ContentView: View {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
-        panel.allowedContentTypes = ["pbp", "cue", "gdi", "iso", "bin", "ecm", "chd", "zip", "7z", "rar", "gcm", "wbfs", "ciso", "gcz", "wia", "rvz", "xdelta", "vcdiff", "ppf", "bps", "ips"].compactMap { UTType(filenameExtension: $0) } + [.folder]
-        panel.message = "Choose .pbp, .cue, .gdi, .iso, .ecm, .zip, .7z or .rar files or folders to compress, or .chd files to extract"
+        panel.allowedContentTypes = ["pbp", "cue", "gdi", "iso", "bin", "ecm", "ccd", "img", "mds", "mdf", "cdi", "nrg", "toc", "chd", "zip", "7z", "rar", "gcm", "wbfs", "ciso", "gcz", "wia", "rvz", "xdelta", "vcdiff", "ppf", "bps", "ips"].compactMap { UTType(filenameExtension: $0) } + [.folder]
+        panel.message = "Choose disc images (.cue, .gdi, .iso, .pbp, .ecm, .ccd, .mds, .cdi, .nrg, .toc), archives or folders to compress, or .chd files to extract"
         present(panel) { c.add(panel.urls) }
     }
 

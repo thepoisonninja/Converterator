@@ -32,6 +32,8 @@ Or download `Converterator.zip` from the [latest release](https://github.com/the
 | `.cue`/`.bin`, `.gdi`, `.iso` | CHD (CD or DVD type, see below) |
 | `.pbp` (PS1 Classics) | CHD, one per disc, unpacked with PSXPackager first |
 | `.ecm` | Expanded back to `.bin` (error-correction data recomputed and checked), then CHD |
+| CloneCD `.ccd`/`.img`, Alcohol `.mds`/`.mdf`, DiscJuggler `.cdi` | CHD, rewritten as BIN/CUE first so the Redump check works. Multi-session Alcohol and DiscJuggler images keep each track at its address |
+| Nero `.nrg` (5.5 and later), cdrdao `.toc` | CHD, read by chdman directly (not checked against Redump) |
 | `.zip`, `.7z`, `.rar` (including split RARs) | Unpacked, then each disc image inside is converted |
 | GameCube and Wii: `.iso`, `.gcm`, `.wbfs`, `.ciso`, `.gcz`, `.wia` | RVZ (zstd level 5, 128 KiB blocks, as Dolphin recommends) |
 | `.chd`, `.rvz` (added one by one, never from a folder scan) | Back to BIN/CUE, GDI or ISO |
@@ -46,6 +48,14 @@ Or download `Converterator.zip` from the [latest release](https://github.com/the
 ## Features
 
 ### Converting
+- **Set Up For…** next to **Make:** sets everything a device needs in one click, and can copy finished games straight to it. Choices:
+  - Steam Deck (EmuDeck)
+  - Batocera, Knulli, ROCKNIX or RetroBat
+  - RetroArch on this Mac
+  - PSP (PlayStation games, or PSP games)
+  - PS2 with Open PS2 Loader
+  - Xbox
+  - an archive of your discs
 - **Batches** of any size, with progress for each file and the whole batch, time left, the Dock icon's percentage, and a summary and notification at the end. The Mac won't idle-sleep while converting.
 - **Verify** each CHD with `chdman verify` (or each CSO/ZSO/XISO against its original). A CHD that fails is deleted and the originals are kept.
 - **Multi-disc games** get an `.m3u` playlist so emulators can swap discs.
@@ -71,8 +81,8 @@ IPS, BPS, PPF and xdelta patches are applied to a copy of the game before it's c
 ### The Library window
 **File → Library…** (⇧⌘L), or the books button in the toolbar, opens one window for your whole collection. Nothing changes until you click an action.
 - **Library Report**, in four pages:
-  - **Overview:** counts, damage and Redump status, plus **Sort into System Folders…** (with **Undo Last Sort…**), **Add to RetroArch Playlists** and **Download Artwork…**.
-  - **Collection:** how much of each system's Redump list you have, with the missing games (filterable, and exportable as CSV).
+  - **Overview:** a running total of games converted and space saved, counts, damage and Redump status, plus **Sort into System Folders…** (with **Undo Last Sort…**), **Add to RetroArch Playlists** and **Download Artwork…**.
+  - **Collection:** how much of each system's Redump list you have, with the covers of the games you have and the missing games (filterable, and exportable as CSV).
   - **Copies and Versions:** identical copies (with **Move Extra Copies to Trash…**), and games kept in several regions or versions.
   - **To Tidy Up:** games not converted yet, originals that already have CHDs, multi-disc games with a disc missing or without a playlist, and patches waiting in your patches folder.
 
@@ -87,6 +97,7 @@ IPS, BPS, PPF and xdelta patches are applied to a copy of the game before it's c
 - **Finder:** right-click files or folders → **Convert with Converterator**.
 - **Watch folder:** games that land in a folder you choose (Downloads, say) are added and converted once they've finished downloading.
 - **Shortcuts:** the actions **Convert Games**, **Check Games Against Redump**, **Check Games for Damage** and **Make Library Report** run from a shortcut or on a schedule, and return what they found.
+- **Covers:** turn on **Settings → Covers** to see each game's box art in the file list and the Collection page. Each picture is downloaded once from libretro's thumbnail collection.
 - **Progress while you work elsewhere:** shown in the window's title and the menu bar, with Pause and Stop.
 
 ### Updates, privacy and help
@@ -94,7 +105,7 @@ IPS, BPS, PPF and xdelta patches are applied to a copy of the game before it's c
 - The app connects to the internet only to:
   - download Redump DATs, once a day at most, which you can turn off
   - check for updates when you ask
-  - download covers when you click Download Artwork
+  - download covers when you click Download Artwork, or when **Show covers** is on
 
   Each request asks only for the file it needs; nothing about you or your files is sent.
 - **Help → Report a Bug…** copies a diagnostic summary (versions, settings, the list and recent log, with your home folder shortened to `~`) and opens the bug form.
@@ -124,7 +135,7 @@ cd Converterator
 
 `build.sh` downloads the bundled tools into `vendor/` (each checked against its SHA-256), compiles the app for Apple Silicon and Intel, merges them with `lipo`, and signs the result ad-hoc as `Converterator.app`.
 
-**Tests:** `./tests/test.sh` builds small sample discs and checks conversion, extraction, patches, Redump matching, the Library tools, XISO, artwork, the Shortcuts actions and the updater's checks. It takes about a minute, and `--network` adds a real redump.org and libretro download. It runs on every push, on an Apple Silicon and an Intel Mac.
+**Tests:** `./tests/test.sh` builds small sample discs and checks conversion (including CloneCD, Alcohol, DiscJuggler and cdrdao images), extraction, patches, Redump matching, the Library tools, XISO, artwork, covers, device profiles, the Shortcuts actions and the updater's checks. It takes about a minute, and `--network` adds a real redump.org and libretro download. It runs on every push, on an Apple Silicon and an Intel Mac.
 
 **Releasing:** `./release.sh 1.2.3 notes.md` runs the tests, then builds and notarizes, publishes the GitHub release, checks the download, and updates the Homebrew cask. `--dry-run` only runs the checks. It needs a Developer ID Application certificate and a saved notarization login:
 
@@ -138,7 +149,7 @@ xcrun notarytool store-credentials converterator-notary --apple-id YOUR_APPLE_ID
 
 | Path | Purpose |
 |---|---|
-| `Sources/` | The app, one file per area: `Converter.swift` (the queue and conversion), `Redump.swift`, `Patcher.swift`, `LibraryReport.swift`, `LibraryWindow.swift`, `CHDCheck.swift`, `DamageCheck.swift`, `Cleanup.swift`, `Frontends.swift` and `ArtworkView.swift` (artwork), `Xbox.swift` (XISO), `CSO.swift`, `PBP.swift`, `ECM.swift`, `Nintendo.swift`, `Systems.swift`, `RetroArch.swift`, `Shortcuts.swift`, `Updates.swift`, and the windows and menus. |
+| `Sources/` | The app, one file per area: `Converter.swift` (the queue and conversion), `Redump.swift`, `Patcher.swift`, `LibraryReport.swift`, `LibraryWindow.swift`, `CHDCheck.swift`, `DamageCheck.swift`, `Cleanup.swift`, `Frontends.swift`, `ArtworkView.swift` and `Covers.swift` (artwork and covers), `DiscImages.swift` (CloneCD, Alcohol, DiscJuggler), `Profiles.swift` (device profiles and the running total), `Xbox.swift` (XISO), `CSO.swift`, `PBP.swift`, `ECM.swift`, `Nintendo.swift`, `Systems.swift`, `RetroArch.swift`, `Shortcuts.swift`, `Updates.swift`, and the windows and menus. |
 | `tests/` | `test.sh`, `Tests.swift`, and scripts that make ECM, RAR and PS1 test discs. |
 | `build.sh`, `release.sh`, `notarize.sh` | Build, release, and Developer ID signing and notarization. |
 | `.github/workflows/` | The tests, and the builds of the bundled chdman, dolphin-tool and maxcso. |
@@ -157,7 +168,7 @@ Converterator's own code is under the [MIT License](LICENSE). It runs these tool
 | [xdelta](https://github.com/jmacd/xdelta) by Joshua MacDonald | xdelta patches | Apache-2.0 |
 | [7-Zip](https://www.7-zip.org) by Igor Pavlov | `.7z` and `.rar` | LGPL, with the unRAR restriction |
 
-ECM is Neill Corlett's format, and XDVDFS is the Xbox's file system; Converterator reads both with its own code.
+Converterator reads ECM (Neill Corlett's format), the Xbox's file system (XDVDFS), and CloneCD, Alcohol and DiscJuggler images with its own code. It follows the layouts documented in [psx-spx](https://problemkaputt.de/psx-spx.htm).
 
 ### How the bundled tools are built
 
