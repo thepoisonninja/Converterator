@@ -113,13 +113,14 @@ func totalSize(_ urls: [URL]) -> Double {
 
 /// What a batch makes.
 enum OutputFormat: String, CaseIterable, Identifiable {
-    case chd, pbp, cso
+    case chd, pbp, cso, xiso
     var id: String { rawValue }
     var label: String {
         switch self {
         case .chd: return "CHD"
         case .pbp: return "PBP for PSP / PS Vita"
         case .cso: return "CSO / ZSO for PSP and PS2"
+        case .xiso: return "XISO for Xbox (xemu)"
         }
     }
 }

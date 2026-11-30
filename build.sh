@@ -130,14 +130,32 @@ fi
 rm -rf "$APP" build
 mkdir -p build "$APP/Contents/MacOS" "$APP/Contents/Resources/psxpackager"
 
-# Universal app: compile each architecture, then merge them with lipo.
+# Universal app: compile each architecture, then merge them with lipo. The compiler also writes out the
+# Shortcuts actions' fixed values (titles, parameters), which the App Intents step below turns into the
+# metadata the Shortcuts app reads (Xcode does the same for its own builds).
+printf '["AppIntent","EntityQuery","AppEntity","TransientEntity","AppEnum","AppShortcutProviding","AppShortcutsProvider","AnyResolverProviding","AppIntentsPackage","DynamicOptionsProvider"]' \
+  > build/intent-protocols.json
 for ARCH in arm64 x86_64; do
-  swiftc -parse-as-library -swift-version 5 -O \
+  swiftc -parse-as-library -swift-version 5 -O -wmo -module-name Converterator \
     -target "$ARCH-apple-macos14" \
+    -emit-const-values-path "build/Converterator-$ARCH.swiftconstvalues" \
+    -Xfrontend -const-gather-protocols-file -Xfrontend build/intent-protocols.json \
     Sources/*.swift -o "build/Converterator-$ARCH"
 done
 lipo -create build/Converterator-arm64 build/Converterator-x86_64 \
   -output "$APP/Contents/MacOS/Converterator"
+
+# Shortcuts actions (App Intents): Metadata.appintents in Resources, from the compiler's output above.
+printf '%s\n' "$PWD"/Sources/*.swift > build/sources.txt
+echo "$PWD/build/Converterator-arm64.swiftconstvalues" > build/constvalues.txt
+xcrun appintentsmetadataprocessor --output "$APP/Contents/Resources" \
+  --toolchain-dir "$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain" --module-name Converterator \
+  --sdk-root "$(xcrun --sdk macosx --show-sdk-path)" --xcode-version "$(xcodebuild -version | awk '/Build version/{print $3}')" \
+  --platform-family macOS --deployment-target 14.0 --target-triple arm64-apple-macos14.0 \
+  --source-file-list build/sources.txt --swift-const-vals-list build/constvalues.txt \
+  --binary-file "$APP/Contents/MacOS/Converterator" --compile-time-extraction --deployment-aware-processing \
+  --no-app-shortcuts-localization 2>&1 | grep -vE "Starting App Intents|Writing Metadata|Metadata root|Extracted no relevant" || true
+[[ -f "$APP/Contents/Resources/Metadata.appintents/extract.actionsdata" ]] || { echo "App Intents metadata wasn't made"; exit 1; }
 
 PSX="$APP/Contents/Resources/psxpackager"
 cp vendor/osx-arm64/psxpackager "$PSX/psxpackager-arm64"

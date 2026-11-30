@@ -238,6 +238,8 @@ struct ContentView: View {
                         } else if c.outputFormat == .cso {
                             formatRow("PSP games", "ISO, CHD", "CSO")
                             formatRow("PS2 games", "ISO, DVD CHD", "ZSO (for OPL)")
+                        } else if c.outputFormat == .xiso {
+                            formatRow("Xbox games", "ISO (Redump), DVD CHD", "XISO (for xemu)")
                         } else {
                             formatRow("CD and DVD images", "BIN/CUE, GDI, ISO, ECM", "CHD")
                             formatRow("GameCube and Wii", "ISO, GCM, WBFS, CISO, GCZ, WIA", "RVZ")
@@ -333,7 +335,7 @@ struct ContentView: View {
                         if let patch = job.patch, let name = job.patchedName {
                             let first = job.patchMember.map { "\(patch.lastPathComponent) → \(($0 as NSString).lastPathComponent)" } ?? patch.lastPathComponent
                             let what = ([first] + job.morePatches.map(\.lastPathComponent)).joined(separator: ", then ")
-                            Label("\(job.patchFromFolder ? "Patch from your patches folder" : job.morePatches.isEmpty ? "Patch" : "Patches"): \(what) → \(name).\(c.outputFormat == .pbp ? "pbp" : c.outputFormat == .cso ? "cso/zso" : Converter.isNintendoDisc(job.url) ? "rvz" : "chd")",
+                            Label("\(job.patchFromFolder ? "Patch from your patches folder" : job.morePatches.isEmpty ? "Patch" : "Patches"): \(what) → \(name).\(c.outputFormat == .pbp ? "pbp" : c.outputFormat == .cso ? "cso/zso" : c.outputFormat == .xiso ? "iso" : Converter.isNintendoDisc(job.url) ? "rvz" : "chd")",
                                   systemImage: "bandage")
                                 .font(.caption).foregroundStyle(Color.accentColor)
                                 .lineLimit(1).truncationMode(.middle)
@@ -413,7 +415,7 @@ struct ContentView: View {
                     ForEach(OutputFormat.allCases) { Text($0.label).tag($0) }
                 }
                 .fixedSize()
-                .help("PBP makes PlayStation games for a PSP or PS Vita (PlayStation games only). Discs of one game go into one PBP.")
+                .help("PBP makes PlayStation games for a PSP or PS Vita (PlayStation games only). Discs of one game go into one PBP. XISO makes original Xbox games smaller, for xemu or a modded Xbox.")
                 if c.outputFormat == .cso {
                     Picker("Format:", selection: $c.csoFormat) {
                         ForEach(CSOFormat.allCases) { Text($0.label).tag($0) }
@@ -427,12 +429,12 @@ struct ContentView: View {
                 }
             }
             HStack(spacing: 20) {
-                Toggle(c.outputFormat == .pbp ? "Overwrite existing PBPs" : c.outputFormat == .cso ? "Overwrite existing CSOs/ZSOs" : "Overwrite existing CHDs", isOn: $c.overwrite)
+                Toggle(c.outputFormat == .pbp ? "Overwrite existing PBPs" : c.outputFormat == .cso ? "Overwrite existing CSOs/ZSOs" : c.outputFormat == .xiso ? "Overwrite existing XISOs" : "Overwrite existing CHDs", isOn: $c.overwrite)
                 Toggle("Make .m3u playlist for multi-disc games", isOn: $c.makeM3U)
                     .disabled(c.outputFormat != .chd)
             }
             HStack(spacing: 20) {
-                Toggle(c.outputFormat == .cso ? "Verify after writing" : "Verify CHDs after writing", isOn: $c.verify)
+                Toggle(c.outputFormat == .cso || c.outputFormat == .xiso ? "Verify after writing" : "Verify CHDs after writing", isOn: $c.verify)
                     .disabled(c.outputFormat == .pbp)
                     .help("Checks each CHD's checksums with chdman verify. CHDs that already exist are checked too, so you can re-add a folder to test it.")
                 Picker("ISO images:", selection: $c.isoMode) {
@@ -443,7 +445,7 @@ struct ContentView: View {
                 .disabled(c.outputFormat != .chd)
             }
             Toggle("Move source files to Trash after a successful conversion", isOn: $c.trashSources)
-                .disabled(c.outputFormat != .chd)   // making PBPs, CSOs and ZSOs never moves the originals
+                .disabled(c.outputFormat != .chd)   // making PBPs, CSOs, ZSOs and XISOs never moves the originals
                 .help("Moves the .pbp/.cue/.gdi/.iso file and any .bin tracks it lists to the Trash, only after its CHD is written. For a .chd you extract, moves the .chd. Turns off each time the app starts.")
         }
         .disabled(c.isRunning)

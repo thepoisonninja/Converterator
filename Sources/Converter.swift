@@ -233,7 +233,11 @@ final class Converter: ObservableObject {
                 let e = fm.enumerator(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
                 while let f = e?.nextObject() as? URL {
                     let ext = f.pathExtension.lowercased()
-                    if Converter.inputExtensions.contains(ext) || (ext == "chd" && outputFormat != .chd) {
+                    if outputFormat == .xiso {
+                        // Only Xbox discs (and archives, which may hold one): not every ISO and CHD in the folder.
+                        if ext == "iso" && XISO.gameOffset(f) != nil { found.append(f) }
+                        else if Converter.archiveExtensions.contains(ext), !Converter.isLaterPart(f), archiveHasDiscImage(f) { found.append(f) }
+                    } else if Converter.inputExtensions.contains(ext) || (ext == "chd" && outputFormat != .chd) {
                         found.append(f)   // (CHDs too when making PBPs: they're the games then)
                     } else if Converter.archiveExtensions.contains(ext), !Converter.isLaterPart(f), archiveHasDiscImage(f) {
                         found.append(f)   // only archives with a disc image inside, not zipped cartridge games
@@ -613,6 +617,7 @@ final class Converter: ObservableObject {
                 last = jobs[i].id
                 if outputFormat == .pbp { await makePBP(index: i) }
                 else if outputFormat == .cso { await makeCSO(index: i) }
+                else if outputFormat == .xiso { await makeXISO(index: i) }
                 else if jobs[i].isExtraction { await extract(index: i) } else { await convert(index: i) }
             }
             isRunning = false

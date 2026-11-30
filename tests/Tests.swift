@@ -1,6 +1,8 @@
 // Converterator's tests. Built and run by tests/test.sh, which makes the sample files first.
 // Arguments: <fixtures folder> <scratch folder> [--network] <repo folder>
 import AppKit
+import CryptoKit
+import AppIntents
 
 var failures = 0, passes = 0
 func check(_ ok: Bool, _ what: String, _ detail: @autoclosure () -> String = "") {
@@ -45,6 +47,80 @@ func job(_ jobs: [Job], _ suffix: String) -> Job? { jobs.first { $0.url.path.has
     let pipe = Pipe(); p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
     try? p.run(); let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); p.waitUntilExit()
     return out
+}
+
+/// A made-up original Xbox disc: an XDVDFS file system (at 0x18300000 like a Redump dump, or at 0 like an XISO)
+/// with files spread out among filler, so packing them makes it smaller. `files` maps "Folder/Name" to contents;
+/// a path ending in "/" is an empty folder. Each folder's table is a chain of entries (a valid, if lopsided, tree)
+/// that never crosses a sector, so a big folder's table spans several sectors.
+func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
+    let base: UInt64 = redump ? XISO.redumpOffset : 0
+    var nextSector: UInt32 = 40
+    var image: [UInt64: [UInt8]] = [:]   // byte offset → bytes
+    func le32(_ v: UInt32) -> [UInt8] { (0..<4).map { UInt8(truncatingIfNeeded: v >> (8 * UInt32($0))) } }
+    func alloc(_ bytes: [UInt8]) -> UInt32 {
+        let at = nextSector
+        image[base + UInt64(at) * 2048] = bytes
+        nextSector += UInt32(max(1, (bytes.count + 2047) / 2048)) + 3   // with filler between
+        return at
+    }
+    // Folder tree: path → children names
+    var children: [String: Set<String>] = ["": []]
+    for path in files.keys {
+        let parts = path.split(separator: "/").map(String.init)
+        for i in parts.indices {
+            let parent = parts[0..<i].joined(separator: "/")
+            children[parent, default: []].insert(parts[i])
+            if i < parts.count - 1 || path.hasSuffix("/") { children[parts[0...i].joined(separator: "/"), default: []] = children[parts[0...i].joined(separator: "/")] ?? [] }
+        }
+    }
+    func table(_ folder: String) -> (sector: UInt32, size: UInt32) {
+        let names = (children[folder] ?? []).sorted { $0.uppercased() < $1.uppercased() }
+        if names.isEmpty { return (0, 0) }
+        var entries: [(name: String, sector: UInt32, size: UInt32, dir: Bool)] = []
+        for n in names {
+            let path = folder.isEmpty ? n : folder + "/" + n
+            if children[path] != nil {
+                let t = table(path); entries.append((n, t.sector, t.size, true))
+            } else {
+                let data = files[path] ?? []
+                entries.append((n, data.isEmpty ? 0 : alloc(data), UInt32(data.count), false))
+            }
+        }
+        var bytes: [UInt8] = []
+        var offsets: [Int] = []
+        for e in entries {
+            let len = (14 + e.name.utf8.count + 3) / 4 * 4
+            if bytes.count / 2048 != (bytes.count + len - 1) / 2048 { bytes += [UInt8](repeating: 0xFF, count: 2048 - bytes.count % 2048) }
+            offsets.append(bytes.count)
+            bytes += [UInt8](repeating: 0, count: len)
+        }
+        for (i, e) in entries.enumerated() {
+            let o = offsets[i]
+            let right = i + 1 < entries.count ? UInt16(offsets[i + 1] / 4) : 0
+            bytes[o + 2] = UInt8(right & 0xFF); bytes[o + 3] = UInt8(right >> 8)
+            bytes.replaceSubrange((o + 4)..<(o + 8), with: le32(e.sector))
+            bytes.replaceSubrange((o + 8)..<(o + 12), with: le32(e.size))
+            bytes[o + 12] = e.dir ? 0x10 : 0x20
+            bytes[o + 13] = UInt8(e.name.utf8.count)
+            bytes.replaceSubrange((o + 14)..<(o + 14 + e.name.utf8.count), with: Array(e.name.utf8))
+        }
+        let pad = (2048 - bytes.count % 2048) % 2048
+        let size = UInt32(bytes.count)
+        return (alloc(bytes + [UInt8](repeating: 0xFF, count: pad)), size)
+    }
+    let root = table("")
+    var volume = XISO.magic + le32(root.sector) + le32(root.size) + [UInt8](repeating: 0, count: 2048 - 28)
+    volume.replaceSubrange(0x7EC..<(0x7EC + 20), with: XISO.magic)
+    image[base + 32 * 2048] = volume
+    let end = base + UInt64(nextSector + 100) * 2048
+    fm.createFile(atPath: url.path, contents: nil)
+    let h = try! FileHandle(forWritingTo: url)
+    if redump { try! h.seek(toOffset: 0x1000); try! h.write(contentsOf: Data(repeating: 0x5A, count: 4096)) }   // "video partition"
+    // Filler everywhere in the game partition, then the real data over it.
+    try! h.seek(toOffset: base); try! h.write(contentsOf: Data((0..<Int(end - base)).map { UInt8(truncatingIfNeeded: $0 &* 7 &+ 3) }))
+    for (at, bytes) in image { try! h.seek(toOffset: at); try! h.write(contentsOf: Data(bytes)) }
+    try! h.close()
 }
 
 @main struct Tests {
@@ -1098,6 +1174,182 @@ func job(_ jobs: [Job], _ suffix: String) -> Job? { jobs.first { $0.url.path.has
         c.csoFormat = .automatic; c.outputFormat = .chd; c.verify = false
         c.clearAll()
 
+        // MARK: Xbox XISO
+        section("Xbox XISO")
+        do {
+            let xb = W.appendingPathComponent("xbox"); try? fm.createDirectory(at: xb, withIntermediateDirectories: true)
+            func bytes(_ n: Int, _ seed: UInt8) -> [UInt8] { (0..<n).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ Int(seed)) } }
+            var files: [String: [UInt8]] = ["default.xbe": bytes(70_000, 1), "Media/Movie.xmv": bytes(5_000, 2),
+                                            "Media/Sub/Deep.bin": bytes(2048, 3), "empty.txt": [], "Saves/": []]
+            for i in 0..<150 { files["Levels/level\(i).dat"] = bytes(100 + i, UInt8(i)) }   // a folder table of several sectors
+            var expected: [String: String] = [:]
+            for (path, data) in files where !path.hasSuffix("/") {
+                expected[path] = Insecure.SHA1.hash(data: Data(data)).map { String(format: "%02x", $0) }.joined()
+            }
+            let dump = xb.appendingPathComponent("Halo (USA).iso")
+            makeXbox(dump, redump: true, files: files)
+            check(XISO.gameOffset(dump) == XISO.redumpOffset && Systems.detect(dump)?.id == "xbox", "a Redump Xbox dump is recognised")
+            let original = try? XISO.Image(dump).fileHashes()
+            check(original == expected, "its files are read through the folder tree (\(expected.count) files, one folder over several sectors)",
+                  "\(original?.count ?? -1) read")
+            c.outputFormat = .xiso; c.verify = true
+            let other = workspace("xbox-other", from: F, ["psp.iso"], into: W)
+            c.clearAll(); c.add([xb, other])
+            check(c.jobs.map(\.url.lastPathComponent) == ["Halo (USA).iso"], "making XISOs, a folder scan picks up only Xbox discs",
+                  c.jobs.map(\.url.lastPathComponent).joined(separator: ", "))
+            jobs = await runBatch([dump, other.appendingPathComponent("psp.iso")])
+            let xiso = xb.appendingPathComponent("Halo (USA).xiso.iso")
+            check(job(jobs, "Halo (USA).iso")?.state == .done && job(jobs, "Halo (USA).iso")?.detail.contains("verified") == true,
+                  "a Redump dump becomes an XISO, verified", job(jobs, "Halo (USA).iso")?.detail ?? "")
+            check(exists(xiso), "next to the original it's named .xiso.iso, so the original stays")
+            check(XISO.gameOffset(xiso) == 0 && (try? XISO.Image(xiso).fileHashes()) == expected, "the XISO holds exactly the same files")
+            let size = totalSize([xiso])
+            check(size < 1_000_000 && Int(size) % 0x10000 == 0, "it's packed (\(Int(size)) bytes, from \(Int(totalSize([dump])))) and a multiple of 64 KB")
+            let head = Systems.read(xiso, at: 0x10000, 0x20) ?? []
+            check(Array(head.prefix(20)) == XISO.magic && XISO.le32(head, 0x14) == 33, "its volume descriptor is at sector 32, with the root folder right after")
+            check(job(jobs, "psp.iso")?.state == .failed && job(jobs, "psp.iso")?.detail.contains("Xbox") == true,
+                  "an ISO that isn't an Xbox game is refused with a reason", job(jobs, "psp.iso")?.detail ?? "")
+            // Packing an XISO again keeps every file
+            let again = xb.appendingPathComponent("again.iso")
+            let r = try? XISO.rewrite(xiso, to: again)
+            check(r?.files == expected.count && (try? XISO.Image(again).fileHashes()) == expected && totalSize([again]) <= size,
+                  "an XISO can be packed again without losing anything")
+            // A dump cut short fails with a reason, and leaves nothing behind
+            let cut = xb.appendingPathComponent("Cut (USA).iso")
+            try? fm.copyItem(at: dump, to: cut)
+            let h = try! FileHandle(forWritingTo: cut); try! h.truncate(atOffset: XISO.redumpOffset + 60 * 2048); try! h.close()
+            jobs = await runBatch([cut])
+            check(job(jobs, "Cut (USA).iso")?.state == .failed && job(jobs, "Cut (USA).iso")?.detail.contains("cut short") == true
+                  && !exists(xb.appendingPathComponent("Cut (USA).xiso.iso"))
+                  && ((try? fm.contentsOfDirectory(atPath: xb.path)) ?? []).allSatisfy { !$0.hasPrefix(".converterator-partial") },
+                  "a dump cut short fails with a reason and leaves no partial file", job(jobs, "Cut (USA).iso")?.detail ?? "")
+            // Saving into a folder per system gives the plain name
+            let style = c.systemFolderStyle
+            c.organizeBySystem = true; c.systemFolderStyle = .esde
+            jobs = await runBatch([dump])
+            check(exists(xb.appendingPathComponent("xbox/Halo (USA).iso")), "sorted into a folder per system, it's xbox/Halo (USA).iso")
+            c.organizeBySystem = false; c.systemFolderStyle = style
+            c.outputFormat = .chd; c.verify = false
+            c.clearAll()
+        }
+
+
+        // MARK: Box art and game lists
+        section("Box art and game lists")
+        do {
+            let lib = W.appendingPathComponent("frontends/roms")
+            let psx = lib.appendingPathComponent("psx"), sat = lib.appendingPathComponent("saturn/Sub"), loose = lib.appendingPathComponent("loose")
+            for d in [psx, sat, loose] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
+            for f in ["Armored Core (USA).chd", "Final Fantasy VII (USA) (Disc 1).chd", "Final Fantasy VII (USA) (Disc 2).chd",
+                      "Racing Lagoon (English).chd", "Mystery Disc.chd"] { fm.createFile(atPath: psx.appendingPathComponent(f).path, contents: Data("x".utf8)) }
+            try? "Final Fantasy VII (USA) (Disc 1).chd\nFinal Fantasy VII (USA) (Disc 2).chd\n".write(to: psx.appendingPathComponent("Final Fantasy VII (USA).m3u"), atomically: true, encoding: .utf8)
+            fm.createFile(atPath: sat.appendingPathComponent("Panzer Dragoon (Europe).chd").path, contents: Data("x".utf8))
+            fm.createFile(atPath: loose.appendingPathComponent("Somewhere.chd").path, contents: Data("x".utf8))
+            // A gamelist a scraper wrote, with its own name for one game
+            try? "<?xml version=\"1.0\"?>\n<gameList>\n  <game>\n    <path>./Armored Core (USA).chd</path>\n    <name>Armored Core (scraped)</name>\n    <rating>0.8</rating>\n  </game>\n</gameList>\n"
+                .write(to: psx.appendingPathComponent("gamelist.xml"), atomically: true, encoding: .utf8)
+
+            let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3])
+            let base = "https://raw.githubusercontent.com/libretro-thumbnails/"
+            let served: [String: Data] = [
+                base + "Sony_-_PlayStation/master/Named_Boxarts/Armored%20Core%20(USA).png": png,
+                base + "Sony_-_PlayStation/master/Named_Boxarts/Final%20Fantasy%20VII%20(USA).png": png,
+                // In the collection a disc's picture is often a link to the game's
+                base + "Sony_-_PlayStation/master/Named_Boxarts/Final%20Fantasy%20VII%20(USA)%20(Disc%201).png": Data("Final Fantasy VII (USA).png".utf8),
+                base + "Sony_-_PlayStation/master/Named_Boxarts/Racing%20Lagoon%20(Japan).png": png,
+                base + "Sega_-_Saturn/master/Named_Boxarts/Panzer%20Dragoon%20(Europe).png": png,
+            ]
+            final class Log: @unchecked Sendable { let lock = NSLock(); var urls: [String] = []
+                func add(_ s: String) { lock.lock(); urls.append(s); lock.unlock() } }
+            let log = Log()
+            let fetch: FrontendMedia.Fetch = { u in log.add(u.absoluteString); return served[u.absoluteString] }
+            let idx = RedumpIndex(), none: [String: RedumpCache.Entry] = [:]
+
+            check(FrontendMedia.coverURL(system: Systems.byID("psx")!, name: "A/B: C? #1").absoluteString
+                  == base + "Sony_-_PlayStation/master/Named_Boxarts/A_B_%20C_%20%231.png", "a cover's address uses libretro's name for it (&*/:`<>?\\|\" become _)")
+            let (found, unplaced) = FrontendMedia.games(in: lib, index: idx, checked: none)
+            check(found.count == 7 && unplaced.map(\.lastPathComponent) == ["Somewhere.chd"], "games are found in their system folders; one elsewhere isn't placed",
+                  "\(found.count): " + found.map(\.file.lastPathComponent).joined(separator: ", "))
+            check(found.first { $0.file.lastPathComponent == "Final Fantasy VII (USA) (Disc 2).chd" }?.hidden == true
+                  && found.first { $0.file.lastPathComponent == "Final Fantasy VII (USA).m3u" }?.hidden == false, "discs an .m3u lists are hidden, the .m3u isn't")
+
+            var o = await FrontendMedia.add(folder: lib, frontend: .batocera, esdeMedia: nil, index: idx, checked: none, fetch: fetch)
+            check(o.downloaded == 6 && o.notFound == ["Mystery Disc.chd"] && o.unplaced.count == 1,
+                  "Batocera: covers downloaded (a disc's linked picture followed, a translation finds the Japanese cover)", FrontendMedia.describe(o, frontend: .batocera))
+            check(exists(psx.appendingPathComponent("images/Armored Core (USA).png")) && exists(psx.appendingPathComponent("images/Racing Lagoon (English).png"))
+                  && exists(lib.appendingPathComponent("saturn/images/Sub/Panzer Dragoon (Europe).png"))
+                  && (try? Data(contentsOf: psx.appendingPathComponent("images/Final Fantasy VII (USA) (Disc 1).png"))) == png,
+                  "covers go in each system folder's images folder, keeping subfolders")
+            check(log.urls.filter { $0.contains("Final%20Fantasy%20VII%20(USA).png") }.count == 1, "each picture is fetched only once")
+            let gl = (try? String(contentsOf: psx.appendingPathComponent("gamelist.xml"), encoding: .utf8)) ?? ""
+            check(gl.contains("<name>Armored Core (scraped)</name>") && gl.contains("<rating>0.8</rating>")
+                  && gl.contains("<image>./images/Armored Core (USA).png</image>"), "an entry already in gamelist.xml keeps its name and gets the cover", gl)
+            check(gl.contains("<name>Racing Lagoon</name>") && gl.contains("<thumbnail>./images/Racing Lagoon (English).png</thumbnail>")
+                  && gl.contains("<path>./Final Fantasy VII (USA) (Disc 2).chd</path>") && gl.contains("<hidden>true</hidden>")
+                  && gl.contains("<name>Final Fantasy VII (USA)</name>") && gl.contains("<name>Mystery Disc</name>"),
+                  "new games are added with their names, covers, and discs hidden")
+            check(exists(lib.appendingPathComponent("saturn/gamelist.xml")) && !exists(loose.appendingPathComponent("gamelist.xml")), "one gamelist.xml per system folder")
+            let before = log.urls.count
+            o = await FrontendMedia.add(folder: lib, frontend: .batocera, esdeMedia: nil, index: idx, checked: none, fetch: fetch)
+            check(o.downloaded == 0 && o.alreadyHad == 6 && o.listed == 0 && log.urls.count - before == 1,
+                  "done again, covers already there aren't downloaded and gamelists aren't changed", FrontendMedia.describe(o, frontend: .batocera))
+
+            // ES-DE: its own folder (with gamelists next to downloaded_media), and an EmuDeck card's
+            let esde = W.appendingPathComponent("frontends/ES-DE")
+            try? fm.createDirectory(at: esde.appendingPathComponent("downloaded_media"), withIntermediateDirectories: true)
+            try? fm.createDirectory(at: esde.appendingPathComponent("gamelists"), withIntermediateDirectories: true)
+            o = await FrontendMedia.add(folder: lib, frontend: .esde, esdeMedia: esde.appendingPathComponent("downloaded_media"), index: idx, checked: none, fetch: fetch)
+            check(o.downloaded == 6 && exists(esde.appendingPathComponent("downloaded_media/psx/covers/Armored Core (USA).png"))
+                  && exists(esde.appendingPathComponent("downloaded_media/saturn/covers/Sub/Panzer Dragoon (Europe).png")),
+                  "ES-DE: covers go in downloaded_media/<system>/covers", FrontendMedia.describe(o, frontend: .esde))
+            let egl = (try? String(contentsOf: esde.appendingPathComponent("gamelists/psx/gamelist.xml"), encoding: .utf8)) ?? ""
+            check(egl.contains("<name>Armored Core</name>") && !egl.contains("<image>"), "ES-DE's own gamelists get names (ES-DE finds covers itself)", egl)
+            let card = W.appendingPathComponent("frontends/card/Emulation")
+            try? fm.createDirectory(at: card.appendingPathComponent("roms/psx"), withIntermediateDirectories: true)
+            try? fm.createDirectory(at: card.appendingPathComponent("tools"), withIntermediateDirectories: true)
+            check(FrontendMedia.esdeMediaFolder(for: card.appendingPathComponent("roms"), chosen: nil)?.standardizedFileURL.path
+                  == card.appendingPathComponent("tools/downloaded_media").standardizedFileURL.path, "on an EmuDeck card, ES-DE's media is Emulation/tools/downloaded_media")
+            let stopped = await FrontendMedia.add(folder: lib, frontend: .batocera, esdeMedia: nil, index: idx, checked: none, fetch: fetch, cancelled: { true })
+            check(stopped.cancelled && stopped.downloaded == 0, "Stop stops it")
+            try? "not xml <<<".write(to: lib.appendingPathComponent("saturn/gamelist.xml"), atomically: true, encoding: .utf8)
+            fm.createFile(atPath: lib.appendingPathComponent("saturn/Nights (USA).chd").path, contents: Data("x".utf8))
+            o = await FrontendMedia.add(folder: lib, frontend: .batocera, esdeMedia: nil, index: idx, checked: none, fetch: fetch)
+            check((try? String(contentsOf: lib.appendingPathComponent("saturn/gamelist.xml"), encoding: .utf8)) == "not xml <<<" && !o.errors.isEmpty,
+                  "a gamelist.xml that can't be read is left alone, with a message", o.errors.joined())
+        }
+
+        // MARK: Shortcuts actions
+        section("Shortcuts actions")
+        do {
+            let sc = workspace("shortcuts", from: F, ["cd/game.cue", "cd/game.bin", "chd/game.chd"], into: W)
+            try? fm.moveItem(at: sc.appendingPathComponent("game.chd"), to: sc.appendingPathComponent("existing.chd"))
+            c.clearAll()
+            var convert = ConvertGamesIntent()
+            convert.files = [IntentFile(fileURL: sc.appendingPathComponent("game.cue"), filename: "game.cue")]
+            convert.wait = true
+            do { _ = try await convert.perform() } catch { check(false, "Convert Games ran", "\(error)") }
+            check(exists(sc.appendingPathComponent("game.chd")) && c.jobs.first?.state == .done, "Convert Games converts and waits until done",
+                  c.jobs.first?.detail ?? "")
+            var damage = CheckForDamageIntent()
+            damage.files = [IntentFile(fileURL: sc, filename: "shortcuts")]
+            damage.recheck = true
+            do { _ = try await damage.perform() } catch { check(false, "Check Games for Damage ran", "\(error)") }
+            check(DamageCheck.shared.items.count == 2 && DamageCheck.shared.items.allSatisfy { $0.state == .ok },
+                  "Check Games for Damage checks every CHD in a folder", DamageCheck.shared.items.map { "\($0.url.lastPathComponent): \($0.state)" }.joined(separator: ", "))
+            var report = LibraryReportIntent()
+            report.folder = IntentFile(fileURL: sc, filename: "shortcuts")
+            report.format = .csv
+            var ran = false
+            do { _ = try await report.perform(); ran = true } catch { check(false, "Make Library Report ran", "\(error)") }
+            check(ran, "Make Library Report makes a report")
+            var bad = CheckForDamageIntent()
+            bad.files = [IntentFile(data: Data("x".utf8), filename: "copy.chd")]
+            bad.recheck = false
+            var refused = ""
+            do { _ = try await bad.perform() } catch let e as ShortcutProblem { refused = e.message } catch {}
+            check(refused.contains("from a drive"), "a file without a place on disk is refused with a reason", refused)
+            c.clearAll(); DamageCheck.shared.clear()
+        }
 
         // MARK: Pause and the saved queue
         section("Pause, Resume and the saved queue")
@@ -1212,6 +1464,11 @@ func job(_ jobs: [Job], _ suffix: String) -> Job? { jobs.first { $0.url.path.has
                 let again = try await RedumpDB.fetch(slug: "psx", haveName: name, haveFile: true)
                 check(again == nil, "not downloaded again when unchanged")
             } catch { check(false, "download from redump.org", "\(error)") }
+            section("libretro cover download")
+            let sonic = FrontendMedia.Game(file: url("/x/segacd/Sonic CD (USA).chd"), system: Systems.byID("mcd")!, systemFolder: url("/x/segacd"),
+                                           lookup: "Sonic CD (USA)", name: "Sonic CD", hidden: false)
+            let art = await FrontendMedia.cover(for: sonic, fetch: FrontendMedia.download)
+            check(art.map(FrontendMedia.isPNG) == true, "a real cover downloaded from libretro's collection", "\(art?.count ?? 0) bytes")
         }
 
         print("\n\(passes) passed, \(failures) failed")
