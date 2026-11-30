@@ -320,7 +320,7 @@ struct CHDCheckView: View {
                 Spacer()
                 Button("Back to Converterator") {
                     openWindow(id: "main")
-                    dismissWindow(id: "chdcheck")
+                    dismissWindow(id: "library")
                 }
             }
         }

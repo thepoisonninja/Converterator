@@ -406,6 +406,13 @@ final class Converter: ObservableObject {
     func remove(_ id: UUID) {
         if let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].state != .working { jobs.remove(at: i) }
     }
+    /// Puts one failed file back in the list to try again.
+    func retry(_ id: UUID) {
+        guard let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].state == .failed else { return }
+        jobs[i].state = .queued; jobs[i].detail = "Waiting"; jobs[i].progress = nil; jobs[i].fraction = 0
+        jobs[i].bytesIn = 0; jobs[i].bytesOut = 0; jobs[i].outputs = []
+    }
+
     func retryFailed() {
         for i in jobs.indices where jobs[i].state == .failed {
             jobs[i].state = .queued; jobs[i].detail = "Waiting"; jobs[i].progress = nil; jobs[i].fraction = 0

@@ -12,12 +12,18 @@ struct SettingsView: View {
     @ObservedObject private var redump = RedumpDB.shared
     @ObservedObject private var patches = PatchLibrary.shared
     @ObservedObject private var watch = WatchFolder.shared
+    @AppStorage("menuBarProgress") private var menuBarProgress = true
 
     var body: some View {
         Form {
             Section("Finder") {
                 Toggle("Start converting right away", isOn: $c.startFromFinder)
                 Text("For files sent with Convert with Converterator in Finder's right-click menu (under Quick Actions or Services). Turned off, they're just added to the list.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("While converting") {
+                Toggle("Show progress in the menu bar", isOn: $menuBarProgress)
+                Text("A percentage in the menu bar while a batch runs, with Pause and Stop in its menu, so you can see where it's at with the window hidden.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Watch folder") {

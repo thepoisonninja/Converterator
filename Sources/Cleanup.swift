@@ -396,7 +396,7 @@ struct CleanupView: View {
     private func backToMain() {
         m.reset()   // next time, the window starts fresh
         openWindow(id: "main")
-        dismissWindow(id: "cleanup")
+        dismissWindow(id: "library")
     }
 
     private func chooseFolder() {

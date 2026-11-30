@@ -13,6 +13,7 @@ extension Notification.Name {
     static let stopConverting = Notification.Name("ConverteratorStopConverting")
     static let toggleLog = Notification.Name("ConverteratorToggleLog")
     static let startConverting = Notification.Name("ConverteratorStartConverting")
+    static let showWelcome = Notification.Name("ConverteratorShowWelcome")
 }
 
 struct ContentView: View {
@@ -26,6 +27,12 @@ struct ContentView: View {
     @State private var selection = Set<UUID>()
     @State private var confirmSpace = false
     @State private var spaceWarning = ""
+    /// The rarely-changed options, folded into a one-line summary unless opened.
+    @AppStorage("showMoreOptions") private var moreOptions = false
+    @AppStorage("welcomeShown") private var welcomeShown = false
+    @State private var showWelcome = false
+    /// Each file's system ("PlayStation 2"), worked out in the background after it's added.
+    @State private var systemTags: [URL: String] = [:]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,7 +46,7 @@ struct ContentView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(Color.accentColor, lineWidth: 3)
-                    .opacity(dropTargeted ? 1 : 0)
+                    .opacity(dropTargeted && !c.jobs.isEmpty ? 1 : 0)
                     .padding(4)
             )
             .dropDestination(for: URL.self) { urls, _ in
@@ -51,30 +58,23 @@ struct ContentView: View {
             Divider()
             options.padding(.horizontal, 14).padding(.vertical, 10)
 
-            if showLog {
-                Divider()
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        Text(c.log.isEmpty ? "Nothing yet." : c.log)
-                            .font(.system(size: 11, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8)
-                        Color.clear.frame(height: 1).id("bottom")
-                    }
-                    .frame(height: 160)
-                    .background(Color(nsColor: .textBackgroundColor))
-                    .onChange(of: c.log) { _, _ in proxy.scrollTo("bottom") }
-                }
-            }
+            if showLog { logView }
 
             Divider()
             if !c.batchJobs.isEmpty {
                 batchBar.padding(.horizontal, 14).padding(.top, 10)
             }
-            bottomBar.padding(.horizontal, 14).padding(.vertical, 10)
+            bottomBar.padding(.horizontal, 14).padding(.vertical, 8)
         }
-        .frame(minWidth: 560, minHeight: 420)
+        .frame(minWidth: 600, minHeight: 420)
+        .toolbar { toolbarContent }
+        .navigationSubtitle(progressSubtitle)
+        .sheet(isPresented: $showWelcome) {
+            WelcomeView { showWelcome = false; welcomeShown = true }
+        }
+        .onAppear { if !welcomeShown { showWelcome = true } }
+        .onReceive(NotificationCenter.default.publisher(for: .showWelcome)) { _ in showWelcome = true }
+        .task(id: c.jobs.map(\.url)) { await findSystems() }
         .alert("There may not be enough free space", isPresented: $confirmSpace) {
             Button("Convert Anyway") { c.start() }
             Button("Cancel", role: .cancel) {}
@@ -110,6 +110,25 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .toggleLog)) { _ in showLog.toggle() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             c.recheckTools()
+        }
+    }
+
+    private var logView: some View {
+        VStack(spacing: 0) {
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Text(c.log.isEmpty ? "Nothing yet." : c.log)
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                    Color.clear.frame(height: 1).id("bottom")
+                }
+                .frame(height: 160)
+                .background(Color(nsColor: .textBackgroundColor))
+                .onChange(of: c.log) { _, _ in proxy.scrollTo("bottom") }
+            }
         }
     }
 
@@ -227,8 +246,11 @@ struct ContentView: View {
         // Always shown in full (the window can't be made shorter than it needs), centred when there's room.
         VStack(spacing: 12) {
             HStack(spacing: 10) {
-                Image(systemName: "opticaldisc").font(.system(size: 26)).foregroundStyle(.secondary)
-                Text("Drop disc images or folders here").font(.title3)
+                Image(systemName: dropTargeted ? "arrow.down.circle.fill" : "opticaldisc")
+                    .font(.system(size: 26))
+                    .foregroundStyle(dropTargeted ? Color.accentColor : Color.secondary)
+                    .contentTransition(.symbolEffect(.replace))
+                Text(dropTargeted ? "Drop to add them" : "Drop disc images or folders here").font(.title3)
             }
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 7) {
                 if c.outputFormat == .pbp {
@@ -251,10 +273,23 @@ struct ContentView: View {
             .font(.callout)
             .padding(.vertical, 12).padding(.horizontal, 16)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+            Text("Tip: drop a whole folder, such as your ROMs folder. Only disc images, and archives with one inside, are picked up.")
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color.accentColor.opacity(dropTargeted ? 0.08 : 0))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(dropTargeted ? Color.accentColor : Color.secondary.opacity(0.3),
+                              style: StrokeStyle(lineWidth: dropTargeted ? 2.5 : 1, dash: [6, 5]))
+        )
+        .padding(.horizontal, 12).padding(.top, 12)
+        .animation(.easeOut(duration: 0.15), value: dropTargeted)
     }
 
     /// Where translation and other patches go: each is given to the game it was made for.
@@ -325,10 +360,22 @@ struct ContentView: View {
     private var jobList: some View {
         List(selection: $selection) {
             ForEach(c.jobs) { job in
-                HStack(spacing: 10) {
-                    icon(for: job).frame(width: 20)
+                HStack(alignment: .top, spacing: 10) {
+                    icon(for: job).frame(width: 20).padding(.top, 1)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(job.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                        HStack(spacing: 6) {
+                            Text(job.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                            if let tag = systemTags[job.url], !tag.isEmpty {
+                                Text(tag).font(.caption2).foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6).padding(.vertical, 1)
+                                    .background(Capsule().fill(.quaternary))
+                                    .fixedSize()
+                            }
+                            Spacer(minLength: 4)
+                            if job.state == .queued, job.patch == nil {
+                                Text("→ " + outputKind(job)).font(.caption).foregroundStyle(.tertiary).fixedSize()
+                            }
+                        }
                         if let patch = job.patch, let name = job.patchedName {
                             let first = job.patchMember.map { "\(patch.lastPathComponent) → \(($0 as NSString).lastPathComponent)" } ?? patch.lastPathComponent
                             let what = ([first] + job.morePatches.map(\.lastPathComponent)).joined(separator: ", then ")
@@ -343,9 +390,20 @@ struct ContentView: View {
                         Text(job.detail).font(.caption)
                             .foregroundStyle(job.state == .failed ? Color.red : Color.secondary)
                             .lineLimit(2)
+                        if job.state == .done, job.bytesIn > 0, job.bytesOut > 0 {
+                            savingBar(job)
+                        }
+                        if job.state == .failed {
+                            HStack(spacing: 12) {
+                                Button("Show in Log") { showLog = true }
+                                Button("Retry") { c.retry(job.id) }.disabled(c.isRunning)
+                            }
+                            .buttonStyle(.link).font(.caption)
+                        }
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, 3)
+                .listRowBackground(job.state == .failed ? Color.red.opacity(0.08) : Color.clear)
                 .contextMenu {
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([job.url]) }
                     Divider()
@@ -371,6 +429,44 @@ struct ContentView: View {
         .onDeleteCommand { removeFromList(selection) }
     }
 
+    /// What a waiting file becomes, as shown at the end of its row.
+    private func outputKind(_ job: Job) -> String {
+        switch c.outputFormat {
+        case .pbp: return "PBP"
+        case .cso: return "CSO / ZSO"
+        case .xiso: return "XISO"
+        case .chd:
+            if job.isExtraction { return job.url.pathExtension.lowercased() == "rvz" ? "ISO" : "BIN/CUE, GDI or ISO" }
+            return ["GameCube", "Wii"].contains(systemTags[job.url] ?? "") ? "RVZ" : "CHD"
+        }
+    }
+
+    /// A small bar of how much smaller the result is than the original.
+    private func savingBar(_ job: Job) -> some View {
+        let ratio = min(job.bytesOut / job.bytesIn, 1)
+        return HStack(spacing: 6) {
+            ProgressView(value: ratio).frame(width: 110).tint(ratio < 1 ? .green : .orange)
+            Text(ratio < 1 ? "\(Int(((1 - ratio) * 100).rounded()))% smaller" : "no smaller").font(.caption2).foregroundStyle(.secondary)
+        }
+        .help("\(formatBytes(job.bytesIn)) → \(formatBytes(job.bytesOut))")
+    }
+
+    /// Works out the system of each file in the list that's a disc image (not an archive or CHD), in the background.
+    private func findSystems() async {
+        let todo = c.jobs.map(\.url).filter { systemTags[$0] == nil }
+        guard !todo.isEmpty else { return }
+        let found: [URL: String] = await Task.detached {
+            var r: [URL: String] = [:]
+            for u in todo {
+                if Task.isCancelled { break }
+                // ("" = can't tell, so it isn't looked at again)
+                r[u] = ["chd", "zip", "7z", "rar", "ecm"].contains(u.pathExtension.lowercased()) ? "" : Systems.detect(u)?.folder ?? ""
+            }
+            return r
+        }.value
+        systemTags.merge(found) { a, _ in a }
+    }
+
     @ViewBuilder private func icon(for job: Job) -> some View {
         switch job.state {
         case .queued: Image(systemName: "clock").foregroundStyle(.secondary)
@@ -382,31 +478,6 @@ struct ContentView: View {
 
     private var options: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Save to:")
-                Text(c.outputDir?.path(percentEncoded: false) ?? "Same folder as each source file")
-                    .foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
-                Spacer()
-                Button("Choose…", action: pickOutput)
-                if c.outputDir != nil { Button("Reset") { c.outputDir = nil } }
-            }
-            HStack(spacing: 12) {
-                Toggle("Sort into a folder per system", isOn: $c.organizeBySystem)
-                    .fixedSize()
-                    .disabled(c.outputFormat == .pbp)
-                    .help("Saves each game in a folder named for its console, such as PlayStation/ or Saturn/ (or psx/, saturn/: choose the style in Settings). The console comes from the game's Redump match, or from the disc itself.")
-                Spacer()
-                Text("Copy to:")
-                    .help("Copies each finished game to a folder, such as an SD card or a Steam Deck share. Games already there are skipped.")
-                Text(c.copyDestination.map { DiskSpace.volumeName($0) == $0.lastPathComponent ? $0.lastPathComponent : "\(DiskSpace.volumeName($0)) › \($0.lastPathComponent)" } ?? "Off")
-                    .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    .help(c.copyDestination?.path(percentEncoded: false) ?? "Copies each finished game to a folder, such as an SD card or a Steam Deck share.")
-                Button(c.copyDestination == nil ? "Choose…" : "Change…", action: pickCopyDestination)
-                if c.copyDestination != nil {
-                    Button { c.copyDestination = nil } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.borderless).foregroundStyle(.secondary).help("Stop copying")
-                }
-            }
             HStack(spacing: 20) {
                 Picker("Make:", selection: $c.outputFormat) {
                     ForEach(OutputFormat.allCases) { Text($0.label).tag($0) }
@@ -423,6 +494,75 @@ struct ContentView: View {
                 if c.outputFormat == .pbp {
                     Toggle("Put each in its own folder as EBOOT.PBP (for a PSP)", isOn: $c.pbpFolders)
                         .help("A PSP finds PlayStation games as PSP/GAME/<folder>/EBOOT.PBP. Copy the folders to PSP/GAME on the memory stick.")
+                }
+            }
+            HStack {
+                Text("Save to:")
+                Text(c.outputDir?.path(percentEncoded: false) ?? "Same folder as each source file")
+                    .foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                Spacer()
+                Button("Choose…", action: pickOutput)
+                if c.outputDir != nil { Button("Reset") { c.outputDir = nil } }
+            }
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) { moreOptions.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .rotationEffect(.degrees(moreOptions ? 90 : 0))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+                    Text("Options").foregroundStyle(.primary)
+                    if !moreOptions { optionSummaryText.lineLimit(1).truncationMode(.tail) }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(moreOptions ? "Hide the options" : "Show the options")
+            if moreOptions { moreOptionsView.padding(.leading, 18) }
+        }
+        .disabled(c.isRunning)
+    }
+
+    /// The options that are on, in a line: "Verify · Playlists · Sort by system".
+    private var optionSummaryText: Text {
+        var parts: [(String, Bool)] = []   // (text, is a warning)
+        let f = c.outputFormat
+        if c.organizeBySystem && f != .pbp { parts.append(("Sort by system", false)) }
+        if let d = c.copyDestination { parts.append(("Copy to \(d.lastPathComponent)", false)) }
+        if c.verify && f != .pbp { parts.append(("Verify", false)) }
+        if c.makeM3U && f == .chd { parts.append(("Playlists", false)) }
+        if c.isoMode != .automatic && f == .chd { parts.append(("ISO: \(c.isoMode.label)", false)) }
+        if c.overwrite { parts.append(("Overwrite", true)) }
+        if c.trashSources && f == .chd { parts.append(("Move originals to Trash", true)) }
+        if parts.isEmpty { return Text("none on").foregroundColor(.secondary) }
+        var t = Text("")
+        for (i, p) in parts.enumerated() {
+            if i > 0 { t = t + Text(" · ").foregroundColor(.secondary) }
+            t = t + Text(p.0).foregroundColor(p.1 ? .orange : .secondary)
+        }
+        return t
+    }
+
+    private var moreOptionsView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Toggle("Sort into a folder per system", isOn: $c.organizeBySystem)
+                    .fixedSize()
+                    .disabled(c.outputFormat == .pbp)
+                    .help("Saves each game in a folder named for its console, such as PlayStation/ or Saturn/ (or psx/, saturn/: choose the style in Settings). The console comes from the game's Redump match, or from the disc itself.")
+                Spacer()
+                Text("Copy to:")
+                    .help("Copies each finished game to a folder, such as an SD card or a Steam Deck share. Games already there are skipped.")
+                Text(c.copyDestination.map { DiskSpace.volumeName($0) == $0.lastPathComponent ? $0.lastPathComponent : "\(DiskSpace.volumeName($0)) › \($0.lastPathComponent)" } ?? "Off")
+                    .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    .help(c.copyDestination?.path(percentEncoded: false) ?? "Copies each finished game to a folder, such as an SD card or a Steam Deck share.")
+                Button(c.copyDestination == nil ? "Choose…" : "Change…", action: pickCopyDestination)
+                if c.copyDestination != nil {
+                    Button { c.copyDestination = nil } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.borderless).foregroundStyle(.secondary).help("Stop copying")
                 }
             }
             HStack(spacing: 20) {
@@ -445,7 +585,6 @@ struct ContentView: View {
                 .disabled(c.outputFormat != .chd)   // making PBPs, CSOs, ZSOs and XISOs never moves the originals
                 .help("Moves the .pbp/.cue/.gdi/.iso file and any .bin tracks it lists to the Trash, only after its CHD is written. For a .chd you extract, moves the .chd. Turns off each time the app starts.")
         }
-        .disabled(c.isRunning)
     }
 
     /// "Version 1.2.2" from the app's Info.plist (set in build.sh).
@@ -454,38 +593,46 @@ struct ContentView: View {
         return v.map { "Version \($0)" } ?? ""
     }()
 
+    /// The status line along the bottom: the watch folder, the version and updates.
     private var bottomBar: some View {
-        HStack {
-            Button("Add Files…", action: pickFiles).disabled(c.isRunning)
-            Menu("Clear") {
+        HStack(spacing: 8) {
+            if watch.isWatching, let f = watch.folder {
+                Label("Watching “\(f.lastPathComponent)”", systemImage: "eye")
+                    .foregroundStyle(.secondary)
+                    .help("New games that arrive in \(f.path(percentEncoded: false)) are added\(watch.autoStart ? " and converted" : ""). Change this in Settings.")
+            }
+            Spacer()
+            Text(Self.versionLabel)
+                .foregroundStyle(.tertiary)
+                .textSelection(.enabled)
+            if let status = updater.installStatus {
+                Text(status).foregroundStyle(.secondary)
+            } else if updater.isChecking {
+                Text("Checking…").foregroundStyle(.secondary)
+            } else {
+                Button("Check for Updates") { updater.check() }
+                    .buttonStyle(.link)
+            }
+        }
+        .font(.caption)
+    }
+
+    @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            Button(action: pickFiles) { Label("Add Files", systemImage: "plus") }
+                .help("Add Files… (⌘O)")
+                .disabled(c.isRunning)
+            Menu {
                 Button("Clear Finished", action: c.clearFinished)
                 Button("Retry Failed", action: c.retryFailed)
                 Button("Clear All", action: c.clearAll)
-            }
-            .fixedSize()
-            .disabled(c.isRunning || c.jobs.isEmpty)
-            Toggle("Show Log", isOn: $showLog).toggleStyle(.button)
-            Spacer()
-            VStack(alignment: .trailing, spacing: 1) {
-                if watch.isWatching, let f = watch.folder {
-                    Label("Watching “\(f.lastPathComponent)”", systemImage: "eye")
-                        .foregroundStyle(.secondary)
-                        .help("New games that arrive in \(f.path(percentEncoded: false)) are added\(watch.autoStart ? " and converted" : ""). Change this in Settings.")
-                }
-                Text(Self.versionLabel)
-                    .foregroundStyle(.tertiary)
-                    .textSelection(.enabled)
-                if let status = updater.installStatus {
-                    Text(status).foregroundStyle(.secondary)
-                } else if updater.isChecking {
-                    Text("Checking…").foregroundStyle(.secondary)
-                } else {
-                    Button("Check for Updates") { updater.check() }
-                        .buttonStyle(.link)
-                }
-            }
-            .font(.caption)
-                .padding(.trailing, 6)
+            } label: { Label("Clear", systemImage: "xmark.bin") }
+                .help("Clear finished files, retry failed ones, or clear the whole list")
+                .disabled(c.isRunning || c.jobs.isEmpty)
+            Toggle(isOn: $showLog) { Label("Log", systemImage: "text.alignleft") }
+                .help("Show or Hide Log (⌘L)")
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
             if c.isRunning {
                 Menu("Pause") {
                     Button("Pause After This File") { c.pause() }
@@ -493,20 +640,37 @@ struct ContentView: View {
                 } primaryAction: {
                     c.pause()
                 }
-                .fixedSize()
                 .help("Pause after the current file. Pause Now stops it straight away, and it starts again from the beginning when you resume.")
-                Button("Cancel", role: .cancel) { confirmCancel = true }
+                Button("Stop", role: .cancel) { confirmCancel = true }
+                    .help("Stop converting (⌘.)")
             } else if c.isPaused {
-                Button("Cancel", role: .cancel) { confirmCancel = true }
+                Button("Stop", role: .cancel) { confirmCancel = true }
                 Button("Resume", action: startConverting)
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!c.toolsReady)
             } else {
                 Button("Convert", action: startConverting)
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!c.toolsReady || !c.hasQueued)
+                    .help("Convert the files waiting in the list (⌘Return)")
             }
         }
+    }
+
+    /// Shown under the window's title while converting: "Converting 3 of 10 · 42% · About 12 minutes left".
+    private var progressSubtitle: String {
+        let total = c.batchJobs.count
+        guard total > 0 else { return "" }
+        let finished = c.batchDoneCount + c.batchFailedCount
+        if c.isRunning {
+            var s = "Converting \(min(finished + 1, total)) of \(total) · \(Int(c.batchProgress * 100))%"
+            if let left = c.batchTimeRemaining(now: Date()) { s += " · " + Converter.describeRemaining(left) }
+            return s
+        }
+        if c.isPaused { return "Paused · \(finished) of \(total) done" }
+        return ""
     }
 
     /// Starts (or resumes), first warning if the waiting files may not fit on their disks.

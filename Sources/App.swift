@@ -39,19 +39,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct ConverteratorApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    @ObservedObject private var c = Converter.shared
+    @AppStorage("menuBarProgress") private var menuBarProgress = true
     var body: some Scene {
         Window("Converterator", id: "main") { ContentView() }
             .defaultSize(width: 640, height: 520)
             .commands { AppCommands() }
-        Window("Clean Up Originals", id: "cleanup") { CleanupView() }
-            .defaultSize(width: 640, height: 520)
-        Window("Library Report", id: "library") { LibraryView() }
-            .defaultSize(width: 720, height: 640)
-        Window("Check Against Redump", id: "chdcheck") { CHDCheckView() }
-            .defaultSize(width: 680, height: 540)
-        Window("Check for Damaged Files", id: "damage") { DamageCheckView() }
-            .defaultSize(width: 700, height: 540)
+        Window("Library", id: "library") { LibraryWindow() }
+            .defaultSize(width: 940, height: 660)
         Settings { SettingsView() }
+        // Progress in the menu bar while converting (can be turned off in Settings).
+        MenuBarExtra(isInserted: Binding(get: { menuBarProgress && (c.isRunning || c.isPaused) }, set: { _ in })) {
+            MenuBarProgress()
+        } label: {
+            Image(systemName: c.isPaused ? "pause.circle" : "opticaldisc")
+            Text(c.isPaused ? "Paused" : "\(Int(c.batchProgress * 100))%")
+        }
     }
 }
 
@@ -69,10 +72,12 @@ struct AppCommands: Commands {
                 .keyboardShortcut("o")
                 .disabled(c.isRunning)
             Divider()
-            Button("Clean Up Originals…") { openWindow(id: "cleanup") }
-            Button("Check Against Redump…") { openWindow(id: "chdcheck") }
-            Button("Check for Damaged Files…") { openWindow(id: "damage") }
-            Button("Library Report…") { openWindow(id: "library") }
+            Button("Library…") { openWindow.library(LibraryNav.shared.page ?? .overview) }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+            Button("Library Report…") { openWindow.library(.overview) }
+            Button("Check Against Redump…") { openWindow.library(.redump) }
+            Button("Check for Damaged Files…") { openWindow.library(.damage) }
+            Button("Clean Up Originals…") { openWindow.library(.cleanup) }
         }
         CommandMenu("Convert") {
             Button(c.isPaused ? "Resume" : "Convert") { NotificationCenter.default.post(name: .startConverting, object: nil) }
@@ -99,6 +104,10 @@ struct AppCommands: Commands {
             Button("Converterator Help") {
                 NSWorkspace.shared.open(URL(string: "https://github.com/\(UpdateChecker.repo)#readme")!)
             }
+            Button("Welcome to Converterator") {
+                openWindow(id: "main")
+                NotificationCenter.default.post(name: .showWelcome, object: nil)
+            }
             Divider()
             Button("Copy Diagnostic Info") { Diagnostics.copy() }
             Button("Report a Bug…") { Diagnostics.reportBug() }
@@ -109,6 +118,34 @@ struct AppCommands: Commands {
         CommandGroup(after: .toolbar) {
             Button("Show or Hide Log") { NotificationCenter.default.post(name: .toggleLog, object: nil) }
                 .keyboardShortcut("l")
+        }
+    }
+}
+
+/// The menu bar item's menu while converting: where the batch is, and Pause, Resume or Stop.
+struct MenuBarProgress: View {
+    @ObservedObject private var c = Converter.shared
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let total = c.batchJobs.count, finished = c.batchDoneCount + c.batchFailedCount
+        if c.isRunning {
+            Text("Converting \(min(finished + 1, total)) of \(total) · \(Int(c.batchProgress * 100))%")
+            if let current = c.jobs.first(where: { $0.state == .working }) { Text(current.url.lastPathComponent) }
+            if let left = c.batchTimeRemaining(now: Date()) { Text(Converter.describeRemaining(left)) }
+        } else if c.isPaused {
+            Text("Paused · \(finished) of \(total) done")
+        }
+        Divider()
+        Button("Show Converterator") { NSApp.activate(ignoringOtherApps: true); openWindow(id: "main") }
+        if c.isRunning {
+            Button("Pause After This File") { c.pause() }
+        } else if c.isPaused {
+            Button("Resume") { c.start() }
+        }
+        Button("Stop Converting…") {
+            NSApp.activate(ignoringOtherApps: true); openWindow(id: "main")
+            NotificationCenter.default.post(name: .stopConverting, object: nil)
         }
     }
 }

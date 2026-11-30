@@ -270,7 +270,7 @@ struct DamageCheckView: View {
                 Spacer()
                 Button("Back to Converterator") {
                     openWindow(id: "main")
-                    dismissWindow(id: "damage")
+                    dismissWindow(id: "library")
                 }
             }
         }

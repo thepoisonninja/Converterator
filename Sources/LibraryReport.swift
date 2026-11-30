@@ -560,6 +560,7 @@ final class Library: ObservableObject {
 }
 
 struct LibraryView: View {
+    var page: LibraryPage = .overview
     @ObservedObject private var m = Library.shared
     @ObservedObject private var c = Converter.shared
     @ObservedObject private var redump = RedumpDB.shared
@@ -603,17 +604,15 @@ struct LibraryView: View {
                 }
             }
             if !m.message.isEmpty { Text(m.message).font(.callout).textSelection(.enabled) }
-            HStack {
-                Spacer()
-                Button("Back to Converterator") { openWindow(id: "main"); dismissWindow(id: "library") }
-            }
         }
         .padding(16)
-        .frame(minWidth: 640, minHeight: 520)
+        .frame(minWidth: 600, minHeight: 480)
+        .navigationTitle(page.title)
     }
 
     private func report(_ r: LibraryReport) -> some View {
         List {
+            if page == .overview {
             Section {
                 row("CHDs", "\(r.chds.count) · \(formatBytes(r.chdBytes))")
                 if !redump.index.isEmpty {
@@ -626,7 +625,7 @@ struct LibraryView: View {
                         Text("\(r.damageChecked) of \(r.damageCheckable.count)" + (r.damaged.isEmpty ? "" : " · \(r.damaged.count) damaged"))
                             .foregroundStyle(r.damaged.isEmpty ? Color.secondary : Color.red).monospacedDigit()
                         Button("Check for Damage…") {
-                            DamageCheck.shared.clear(); DamageCheck.shared.add(r.damageCheckable); openWindow(id: "damage")
+                            DamageCheck.shared.clear(); DamageCheck.shared.add(r.damageCheckable); openWindow.library(.damage)
                         }
                         .help("Reads every CHD and GameCube/Wii disc here all the way through, to find damage from a failing drive or a bad copy.")
                     }
@@ -660,8 +659,11 @@ struct LibraryView: View {
                 }
             }
 
-            collection(r)
+            }
 
+            if page == .collection { collection(r) }
+
+            if page == .tidy {
             Section {
                 if r.unconverted.isEmpty { Text("Everything here is converted.").foregroundStyle(.secondary) }
                 ForEach(r.unconverted.prefix(200), id: \.self) { fileRow($0, detail: formatBytes(totalSize(Converter.sourceFiles(for: $0)))) }
@@ -683,7 +685,7 @@ struct LibraryView: View {
                 header("Originals that already have CHDs: \(r.leftovers.count)", r.leftovers.isEmpty ? nil : formatBytes(r.leftoverBytes),
                        action: r.leftovers.isEmpty ? nil : ("Clean Up…", {
                     if let f = m.folder { Cleanup.shared.scan(f) }
-                    openWindow(id: "cleanup")
+                    openWindow.library(.cleanup)
                 }))
             }
 
@@ -698,7 +700,9 @@ struct LibraryView: View {
                     .contextMenu { Button("Show in Finder") { NSWorkspace.shared.open(set.dir) } }
                 }
             } header: { header("Multi-disc games with a disc missing: \(r.missingDiscs.count)", nil, action: nil) }
+            }
 
+            if page == .copies {
             Section {
                 if r.identical.isEmpty { Text("No identical copies.").foregroundStyle(.secondary) }
                 ForEach(r.identical.prefix(200)) { g in
@@ -730,7 +734,9 @@ struct LibraryView: View {
             } header: {
                 header("Games in several versions: \(r.versions.count)", nil, action: nil)
             }
+            }
 
+            if page == .tidy {
             Section {
                 if !r.patchesFolderOn {
                     Text("Choose a patches folder in Settings to see which of your games have a patch waiting.")
@@ -764,7 +770,9 @@ struct LibraryView: View {
                 header("Multi-disc games without a playlist: \(r.needsPlaylist.count)", nil,
                        action: r.needsPlaylist.isEmpty ? nil : ("Make Playlists", { m.makePlaylists() }))
             }
+            }
 
+            if page == .overview {
             Section {
                 if redump.index.isEmpty {
                     Text("Load Redump DATs in Settings to check your CHDs.").font(.caption).foregroundStyle(.secondary)
@@ -777,8 +785,9 @@ struct LibraryView: View {
                 }
             } header: {
                 header("Redump", nil, action: r.redumpUnchecked.isEmpty || redump.index.isEmpty ? nil : ("Check \(r.redumpUnchecked.count) Unchecked…", {
-                    CHDCheck.shared.add(r.redumpUnchecked); openWindow(id: "chdcheck")
+                    CHDCheck.shared.add(r.redumpUnchecked); openWindow.library(.redump)
                 }))
+            }
             }
         }
     }
