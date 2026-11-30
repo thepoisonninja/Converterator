@@ -97,7 +97,7 @@ struct SettingsView: View {
             }
             Section("Redump DAT files") {
                 Toggle("Download from redump.org automatically", isOn: $redump.autoDownload)
-                Text("Checked when Converterator opens, at most once a day. Only newer DATs are downloaded. redump.org only offers plain HTTP.")
+                Text("Checked when Converterator opens, at most once a day. Only newer DATs are downloaded. With PlayStation, Redump's LibCrypt files come too: the copy protection data some PAL games need next to their CHD. redump.org only offers plain HTTP.")
                     .font(.caption).foregroundStyle(.secondary)
                 DisclosureGroup("Systems (\(redump.systems.count))") {
                     ForEach(RedumpDB.systems, id: \.slug) { sys in

@@ -35,6 +35,15 @@ struct LibraryReport: Sendable {
     var patchOffers: [PatchOffer] = []
     var patchesFolderOn = false
 
+    /// A PlayStation CHD Redump lists as LibCrypt-protected, with no .sbi next to it.
+    struct MissingSBI: Identifiable, Sendable {
+        var id: URL { chd }
+        let chd: URL
+        let sbi: URL                   // Redump's
+    }
+    var missingSBI: [MissingSBI] = []
+    var libCryptListed = false         // whether Redump's LibCrypt files are downloaded
+
     var chds: [URL] = []
     var chdBytes = 0.0
     var redumpNamed = 0               // CHDs whose name is exactly a Redump game name
@@ -85,7 +94,7 @@ struct LibraryReport: Sendable {
     nonisolated static func build(folder: URL, outputDir: URL?, sevenZip: URL?, log: [String: [String]],
                                   redump: RedumpIndex, checked: [String: RedumpCache.Entry] = [:],
                                   patchesFolder: URL? = nil, preferLanguage: String? = nil,
-                                  damageChecks: [String: DamageRecord.Entry] = [:],
+                                  damageChecks: [String: DamageRecord.Entry] = [:], libCrypt: [String: URL] = [:],
                                   status: @escaping @Sendable (String) -> Void) -> LibraryReport {
         var r = LibraryReport()
         let fm = FileManager.default
@@ -114,6 +123,15 @@ struct LibraryReport: Sendable {
 
         status("Comparing with Redump's lists…")
         r.completeness = completeness(files: all, index: redump, checked: checked)
+
+        // LibCrypt games (by their Redump match, or their name) whose CHD has no .sbi next to it.
+        r.libCryptListed = !libCrypt.isEmpty
+        for chd in r.chds where !libCrypt.isEmpty {
+            var game = chd.deletingPathExtension().lastPathComponent
+            if case .match(let g) = RedumpCache.result(for: chd, in: checked, datStamp: redump.stamp) { game = g }
+            guard let sbi = LibCrypt.file(for: game, in: libCrypt), Converter.sbiFile(for: chd) == nil else { continue }
+            r.missingSBI.append(MissingSBI(chd: chd, sbi: sbi))
+        }
 
         r.damageCheckable = all.filter { DamageCheck.extensions.contains($0.pathExtension.lowercased()) }
             .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
@@ -360,6 +378,7 @@ extension LibraryReport {
                          "has \(m.have.map(String.init).joined(separator: ", ")); missing \(m.missing.map(String.init).joined(separator: ", "))", ""])
         }
         for p in needsPlaylist { rows.append(["Needs a playlist", p.name + ".m3u", p.dir.path, "\(p.discs.count) discs", ""]) }
+        for m in missingSBI { add("Missing its LibCrypt file", m.chd, "Redump has \(m.sbi.lastPathComponent)") }
         for o in patchOffers { add("Patches available", o.game, name: o.name + ".chd", "from \(o.game.lastPathComponent) with \(o.patch.member ?? o.patch.name)") }
         for (n, g) in identical.enumerated() {
             for f in g.files { add("Identical copies", f, "set \(n + 1): \(g.why)", size: totalSize([f])) }
@@ -393,6 +412,7 @@ extension LibraryReport {
             "\($0.name): has disc \($0.have.map(String.init).joined(separator: ", ")); missing \($0.missing.map(String.init).joined(separator: ", "))"
         })
         section("Multi-disc games without a playlist", needsPlaylist.map { "\($0.name) (\($0.discs.count) discs)" })
+        if libCryptListed { section("PlayStation games missing their LibCrypt file (.sbi)", missingSBI.map(\.chd.lastPathComponent)) }
         if patchesFolderOn { section("Patches available", patchOffers.map { "\($0.name).chd  from \($0.game.lastPathComponent)" }) }
         section("Identical copies (could free \(formatBytes(identicalBytes)))", identical.map {
             $0.files.map(\.lastPathComponent).joined(separator: " = ") + "  (\($0.why))"
@@ -440,7 +460,7 @@ final class Library: ObservableObject {
         Task.detached {
             let r = LibraryReport.build(folder: folder, outputDir: outDir, sevenZip: sevenZip, log: ConversionLog.load(),
                                         redump: redump, checked: checked, patchesFolder: patches, preferLanguage: prefer,
-                                        damageChecks: damage) { s in
+                                        damageChecks: damage, libCrypt: LibCrypt.known()) { s in
                 Task { @MainActor in self.status = s }
             }
             await MainActor.run { self.report = r; self.isScanning = false }
@@ -496,6 +516,32 @@ final class Library: ObservableObject {
         message = parts.joined(separator: " ")
     }
 
+
+    /// Puts Redump's .sbi next to each LibCrypt game's CHD that doesn't have one.
+    func addLibCryptFiles() {
+        guard let report else { return }
+        var added = 0, failed: [String] = []
+        for m in report.missingSBI {
+            let dest = m.chd.deletingPathExtension().appendingPathExtension("sbi")
+            do { try FileManager.default.copyItem(at: m.sbi, to: dest); added += 1 } catch { failed.append(m.chd.lastPathComponent) }
+        }
+        message = "Added \(added) LibCrypt file\(added == 1 ? "" : "s")." + (failed.isEmpty ? "" : " Couldn't add: \(failed.joined(separator: ", ")).")
+        rescan()
+    }
+
+    /// Downloads Redump's LibCrypt files now (they otherwise come with the PlayStation DAT).
+    func downloadLibCrypt() {
+        message = "Downloading Redump's LibCrypt files…"
+        Task {
+            do {
+                try await LibCrypt.fetch()
+                message = "Downloaded Redump's LibCrypt files."
+                rescan()
+            } catch {
+                message = "Couldn't download Redump's LibCrypt files: \(error.localizedDescription)"
+            }
+        }
+    }
 
     func makePlaylists() {
         guard let report else { return }
@@ -712,6 +758,25 @@ struct LibraryView: View {
             } header: {
                 header("Multi-disc games without a playlist: \(r.needsPlaylist.count)", nil,
                        action: r.needsPlaylist.isEmpty ? nil : ("Make Playlists", { m.makePlaylists() }))
+            }
+
+            Section {
+                if !r.libCryptListed {
+                    Text("Some PAL PlayStation games have copy protection (LibCrypt) that a CHD can't hold, so emulators need a .sbi file next to it. Redump's .sbi files come with the PlayStation DAT, or download them now.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if r.missingSBI.isEmpty {
+                    Text("Every LibCrypt-protected game has its .sbi file.").foregroundStyle(.secondary)
+                } else {
+                    Text("These PAL games have copy protection (LibCrypt) that a CHD can't hold. Without a .sbi file next to the CHD, emulators can't get past it, and the game stops working, sometimes hours in.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(r.missingSBI) { s in
+                    fileRow(s.chd, title: s.chd.deletingPathExtension().lastPathComponent + ".sbi", detail: "from Redump")
+                }
+            } header: {
+                header("PlayStation games missing their LibCrypt file: \(r.missingSBI.count)", nil,
+                       action: !r.libCryptListed ? ("Download from Redump", { m.downloadLibCrypt() })
+                           : r.missingSBI.isEmpty ? nil : ("Add .sbi Files", { m.addLibCryptFiles() }))
             }
             }
 

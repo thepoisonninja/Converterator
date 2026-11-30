@@ -25,6 +25,15 @@ extension Converter {
             append("  already on \(place)")
             return "already on \(place)"
         }
+        // FAT32 (most USB sticks and SD cards) can't hold a file over 4 GiB; say so rather than fail halfway.
+        if DiskSpace.isFAT(device) {
+            for (from, _) in todo {
+                if let why = DiskSpace.fatProblem(from, size: totalSize([from]), place: place) {
+                    append("  not copied: " + why)
+                    return "not copied: too big for \(place) (FAT32)"
+                }
+            }
+        }
         let needed = todo.reduce(0.0) { $0 + totalSize([$1.0]) - totalSize([$1.1]) }
         if let free = DiskSpace.free(at: device), free < needed + DiskSpace.margin {
             append("  not copied: \(place) has \(formatBytes(free)) free and this needs \(formatBytes(needed))")

@@ -3,6 +3,7 @@
 import AppKit
 import CryptoKit
 import AppIntents
+import ImageIO
 
 var failures = 0, passes = 0
 func check(_ ok: Bool, _ what: String, _ detail: @autoclosure () -> String = "") {
@@ -995,6 +996,75 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
         c.outputDir = sbiOut
         jobs = await runBatch([sbiECM.appendingPathComponent("ECM Game.cue")])
         check(exists(sbiOut.appendingPathComponent("ECM Game.sbi")), "an ECM game's .sbi too", jobs.first?.detail ?? "")
+
+        // Redump's set of .sbi files
+        let sbiZipDir = W.appendingPathComponent("sbi-zip"); try? fm.createDirectory(at: sbiZipDir, withIntermediateDirectories: true)
+        try! Data("SBI\0".utf8).write(to: sbiZipDir.appendingPathComponent("A Game (Europe).sbi"))
+        try! Data("not one".utf8).write(to: sbiZipDir.appendingPathComponent("readme.txt"))
+        let sbiZip = W.appendingPathComponent("sbi.zip")
+        _ = UpdateChecker.runTool("/usr/bin/ditto", ["-c", "-k", sbiZipDir.path, sbiZip.path])
+        let setName = "Sony - PlayStation - SBI Subchannels (1) (2026-06-15 11-49-57).zip"
+        do { try LibCrypt.install(zip: sbiZip, name: setName) } catch { check(false, "Redump's set installs", "\(error)") }
+        check(LibCrypt.known().keys.sorted() == ["a game (europe)"] && LibCrypt.downloadedName == setName,
+              "Redump's set of .sbi files is unpacked (and nothing else), and its name kept", "\(LibCrypt.known().keys.sorted())")
+        let notSBI = W.appendingPathComponent("not-sbi.zip")
+        _ = UpdateChecker.runTool("/usr/bin/ditto", ["-c", "-k", F.appendingPathComponent("cd/game.cue").path, notSBI.path])
+        check((try? LibCrypt.install(zip: notSBI, name: "x.zip")) == nil && LibCrypt.downloadedName == setName,
+              "a download without .sbi files is refused, and the set already there stays")
+
+        let redumpSBI = Data("SBI\0".utf8) + Data([0x00, 0x03, 0x25, 0x01] + [UInt8](repeating: 0x41, count: 10))
+        try! redumpSBI.write(to: LibCrypt.folder.appendingPathComponent("PS1 Game (Disc 2).sbi"))
+        check(LibCrypt.file(for: "ps1 game (disc 2)", in: LibCrypt.known()) != nil, "Redump's names are matched whatever their case")
+        check(Converter.libCrypt(for: url("/x/PS1 Game (Disc 2).cue"), original: nil, redumpGame: nil, system: Systems.byID("dc"),
+                                 known: LibCrypt.known()) == nil, "only PlayStation games get one")
+        let fromRedump = workspace("sbi-redump", from: F, ["ps1/PS1 Game (Disc 2).cue", "ps1/PS1 Game (Disc 2).bin"], into: W)
+        jobs = await runBatch([fromRedump.appendingPathComponent("PS1 Game (Disc 2).cue")])
+        check((try? Data(contentsOf: sbiOut.appendingPathComponent("PS1 Game (Disc 2).sbi"))) == redumpSBI
+              && jobs.first?.detail.contains("with its .sbi") == true, "a LibCrypt game without a .sbi gets Redump's, next to its CHD", jobs.first?.detail ?? "")
+
+        // Made from a CloneCD .sub: two sectors' positions changed, as LibCrypt does
+        let ccdDir = W.appendingPathComponent("sbi-ccd"); try? fm.createDirectory(at: ccdDir, withIntermediateDirectories: true)
+        func qSub(_ s: Int) -> [UInt8] {
+            let data: [UInt8] = [0x41, 0x01, 0x01] + LibCrypt.msf(s) + [0] + LibCrypt.msf(s + 150)
+            let crc = LibCrypt.qCRC(data[0..<10])
+            return data + [UInt8(crc >> 8), UInt8(crc & 0xFF)]
+        }
+        var cleanSub: [UInt8] = [], lcSub: [UInt8] = [], lcExpected: [UInt8] = Array("SBI\0".utf8)
+        for s in 0..<400 {
+            let q = qSub(s)
+            var changed = q
+            if s == 200 || s == 202 {
+                changed[9] ^= 0x01; changed[5] ^= 0x10
+                lcExpected += LibCrypt.msf(s + 150) + [1] + Array(changed[0..<10])
+            }
+            cleanSub += [UInt8](repeating: 0, count: 12) + q + [UInt8](repeating: 0, count: 72)
+            lcSub += [UInt8](repeating: 0, count: 12) + changed + [UInt8](repeating: 0, count: 72)
+        }
+        for (name, sub) in [("LC Game", lcSub), ("Clean Game", cleanSub)] {
+            try! "[CloneCD]\nVersion=3\n[Disc]\nSessions=1\n[TRACK 1]\nMODE=2\nINDEX 1=0\n".write(to: ccdDir.appendingPathComponent(name + ".ccd"), atomically: true, encoding: .utf8)
+            try! Data(count: 400 * 2352).write(to: ccdDir.appendingPathComponent(name + ".img"))
+            try! Data(sub).write(to: ccdDir.appendingPathComponent(name + ".sub"))
+        }
+        check(LibCrypt.fromCloneCD(ccdDir.appendingPathComponent("LC Game.ccd")).map([UInt8].init) == lcExpected,
+              "a .sbi is made from a CloneCD .sub: each changed sector's address and Q data", "\(LibCrypt.fromCloneCD(ccdDir.appendingPathComponent("LC Game.ccd"))?.count ?? -1) bytes")
+        check(LibCrypt.fromCloneCD(ccdDir.appendingPathComponent("Clean Game.ccd")) == nil, "none when no sector is changed")
+        jobs = await runBatch([ccdDir.appendingPathComponent("LC Game.ccd")])
+        check((try? Data(contentsOf: sbiOut.appendingPathComponent("LC Game.sbi"))).map([UInt8].init) == lcExpected,
+              "converting the CloneCD image puts that .sbi next to its CHD", jobs.first?.detail ?? "")
+
+        // The Library lists LibCrypt games whose CHD has no .sbi
+        let lcLib = W.appendingPathComponent("sbi-library"); try? fm.createDirectory(at: lcLib, withIntermediateDirectories: true)
+        try! Data(count: 4096).write(to: lcLib.appendingPathComponent("A Game (Europe).chd"))
+        try! Data(count: 4096).write(to: lcLib.appendingPathComponent("Other Game (Europe).chd"))
+        var lcReport = LibraryReport.build(folder: lcLib, outputDir: nil, sevenZip: nil, log: [:], redump: RedumpIndex(), libCrypt: LibCrypt.known()) { _ in }
+        check(lcReport.libCryptListed && lcReport.missingSBI.map(\.chd.lastPathComponent) == ["A Game (Europe).chd"],
+              "the Library lists a LibCrypt game whose CHD has no .sbi", "\(lcReport.missingSBI.map(\.chd.lastPathComponent))")
+        try! Data("SBI\0".utf8).write(to: lcLib.appendingPathComponent("A Game (Europe).sbi"))
+        lcReport = LibraryReport.build(folder: lcLib, outputDir: nil, sevenZip: nil, log: [:], redump: RedumpIndex(), libCrypt: LibCrypt.known()) { _ in }
+        check(lcReport.missingSBI.isEmpty, "…and not once it has one")
+        lcReport = LibraryReport.build(folder: lcLib, outputDir: nil, sevenZip: nil, log: [:], redump: RedumpIndex()) { _ in }
+        check(!lcReport.libCryptListed, "without Redump's set, it offers to download it")
+        try? fm.removeItem(at: LibCrypt.folder)
         c.outputDir = nil
 
         // MARK: Extra copies
@@ -1174,6 +1244,69 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
         c.csoFormat = .automatic; c.outputFormat = .chd; c.verify = false
         c.clearAll()
 
+        // MARK: Open PS2 Loader
+        section("Open PS2 Loader covers, and FAT32's 4 GB limit")
+        do {
+            check(OPL.gameID(systemCNF: "BOOT2 = cdrom0:\\SLUS_200.62;1\r\nVER = 1.00\r\n") == "SLUS_200.62", "a PS2 disc's ID, from its SYSTEM.CNF")
+            check(OPL.gameID(systemCNF: "BOOT2=cdrom0:\\SCES_500.51;1") == "SCES_500.51", "…written without spaces too")
+            check(OPL.gameID(systemCNF: "BOOT = cdrom:\\SLUS_000.01;1") == nil, "a PlayStation disc has no PS2 ID")
+            check(OPL.gameID(F.appendingPathComponent("ps2.iso")) == "SLUS_123.45", "read from a PS2 ISO")
+            let zso = cso.appendingPathComponent("ps2.zso"), pspCSO = cso.appendingPathComponent("psp.cso")
+            check(OPL.gameID(zso) == "SLUS_123.45", "…and from inside a ZSO")
+            let isoBytes = (try? Data(contentsOf: F.appendingPathComponent("ps2.iso"))) ?? Data()
+            let zsoBytes = DiscReader(zso).map { Data($0.read(0, isoBytes.count + 10)) } ?? Data()
+            check(!isoBytes.isEmpty && zsoBytes == isoBytes, "a ZSO reads back as its whole ISO", "\(zsoBytes.count) of \(isoBytes.count) bytes")
+            let pspBytes = (try? Data(contentsOf: F.appendingPathComponent("psp.iso"))) ?? Data()
+            let csoBytes = DiscReader(pspCSO).map { Data($0.read(0, pspBytes.count)) } ?? Data()
+            check(!pspBytes.isEmpty && csoBytes == pspBytes, "…and a CSO too", "\(csoBytes.count) of \(pspBytes.count) bytes")
+            check(OPL.title(url("/x/DVD/SLUS_200.62.Gran Turismo 4.iso")) == "Gran Turismo 4" && OPL.title(url("/x/DVD/Gran Turismo 4 (USA).zso")) == "Gran Turismo 4 (USA)",
+                  "a game's title, without the ID old OPL file names start with")
+
+            let drive = W.appendingPathComponent("opl"), dvd = drive.appendingPathComponent("DVD")
+            try? fm.createDirectory(at: dvd, withIntermediateDirectories: true)
+            try? fm.createDirectory(at: drive.appendingPathComponent("CD"), withIntermediateDirectories: true)
+            try? fm.copyItem(at: zso, to: dvd.appendingPathComponent("Ps2 Game (USA).zso"))
+            try? fm.copyItem(at: F.appendingPathComponent("ps2.iso"), to: dvd.appendingPathComponent("SLUS_123.45.Ps2 Game.iso"))
+            try? fm.copyItem(at: F.appendingPathComponent("ps1.iso"), to: drive.appendingPathComponent("CD/Not PS2.iso"))
+            let bigRep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 280, pixelsHigh: 400, bitsPerSample: 8, samplesPerPixel: 4,
+                                          hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            let coverPNG = bigRep.representation(using: .png, properties: [:])!
+            let fetch: FrontendMedia.Fetch = { u in u.path.hasSuffix("/Sony_-_PlayStation_2/master/Named_Boxarts/Ps2 Game (USA).png") ? coverPNG : nil }
+            var o = await OPL.add(folder: dvd, fetch: fetch)   // (its DVD folder chosen: the drive's top folder is used)
+            let art = drive.appendingPathComponent("ART/SLUS_123.45_COV.jpg")
+            check(o.games == 3 && o.downloaded == 1 && o.alreadyHad == 1 && o.noID == ["Not PS2.iso"] && exists(art),
+                  "each game's cover goes in ART, named by its disc ID; a second copy of a game shares it, and a disc without an ID is reported",
+                  FrontendMedia.describe(o, frontend: .opl))
+            let props = CGImageSourceCreateWithURL(art as CFURL, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) } as? [CFString: Any]
+            let isJPEG = (try? Data(contentsOf: art))?.starts(with: [0xFF, 0xD8]) == true
+            check(isJPEG && props?[kCGImagePropertyPixelWidth] as? Int == 140 && props?[kCGImagePropertyPixelHeight] as? Int == 200,
+                  "as a 140 × 200 JPEG, the size OPL shows", "\(String(describing: props?[kCGImagePropertyPixelWidth])) × \(String(describing: props?[kCGImagePropertyPixelHeight]))")
+            o = await OPL.add(folder: drive, fetch: fetch)
+            check(o.downloaded == 0 && o.alreadyHad == 2, "covers already there are kept", FrontendMedia.describe(o, frontend: .opl))
+            let none = await FrontendMedia.add(folder: cso, frontend: .opl, esdeMedia: nil, index: RedumpIndex(), checked: [:], fetch: fetch)
+            check(FrontendMedia.describe(none, frontend: .opl).hasPrefix("No games found"), "a folder without DVD or CD in it says what to choose")
+
+            // FAT32
+            check(!DiskSpace.isFAT(W), "this Mac's own disk isn't FAT32")
+            check(DiskSpace.fatProblem(url("/x/a.zso"), size: 4.2e9, place: "USB") == nil
+                  && DiskSpace.fatProblem(url("/x/a.zso"), size: 4.4e9, place: "USB")?.contains("exFAT") == true, "FAT32 holds files up to 4.29 GB")
+            let fat = W.appendingPathComponent("fat"), card = W.appendingPathComponent("fat-card")
+            try? fm.createDirectory(at: fat, withIntermediateDirectories: true); try? fm.createDirectory(at: card, withIntermediateDirectories: true)
+            let big = fat.appendingPathComponent("Big Game.zso"), small = fat.appendingPathComponent("Small Game.zso")
+            fm.createFile(atPath: big.path, contents: nil)
+            if let h = try? FileHandle(forWritingTo: big) { try? h.truncate(atOffset: 4_400_000_000); try? h.close() }   // (sparse: takes no space)
+            try! Data(count: 1000).write(to: small)
+            DiskSpace.fatOverride = { $0.path.contains("fat-card") }
+            c.copyDestination = card
+            let bigNote = await c.copyToDevice([big], id: nil)
+            check(bigNote?.contains("FAT32") == true && !exists(card.appendingPathComponent("Big Game.zso")),
+                  "a game over 4.29 GB isn't copied to a FAT32 card, and the log says why", bigNote ?? "nil")
+            _ = await c.copyToDevice([small], id: nil)
+            check(exists(card.appendingPathComponent("Small Game.zso")), "a smaller one is")
+            DiskSpace.fatOverride = nil; c.copyDestination = nil
+            try? fm.removeItem(at: fat)
+        }
+
         // MARK: Other disc image formats
         section("CloneCD, Alcohol, DiscJuggler, Nero and cdrdao images")
         do {
@@ -1330,7 +1463,7 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             check(c.outputFormat == .chd && c.systemFolderStyle == .esde && c.organizeBySystem && ArtworkDownload.shared.frontend == .esde,
                   "Steam Deck: CHD, ES-DE folder names, and Download Artwork for ES-DE")
             DeviceProfile.ps2.apply(to: c)
-            check(c.outputFormat == .cso && c.csoFormat == .zso, "PS2: ZSO for Open PS2 Loader")
+            check(c.outputFormat == .cso && c.csoFormat == .zso && ArtworkDownload.shared.frontend == .opl, "PS2: ZSO, and Download Artwork for Open PS2 Loader")
             c.verify = false
             check(DeviceProfile.current(c) == nil, "changing an option afterwards shows no profile")
             (c.outputFormat, c.organizeBySystem, c.systemFolderStyle, c.makeM3U, c.verify, c.retroArchPlaylists, c.csoFormat, c.pbpFolders) = saved
@@ -1697,6 +1830,14 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
                 let again = try await RedumpDB.fetch(slug: "psx", haveName: name, haveFile: true)
                 check(again == nil, "not downloaded again when unchanged")
             } catch { check(false, "download from redump.org", "\(error)") }
+            section("Redump's LibCrypt files")
+            do {
+                _ = try await LibCrypt.fetch(force: true)
+                check(LibCrypt.known().count > 200 && LibCrypt.file(for: "Ape Escape (Europe)", in: LibCrypt.known()) != nil,
+                      "Redump's .sbi files downloaded", "\(LibCrypt.known().count) files, \(LibCrypt.downloadedName ?? "no name")")
+                let again = try await LibCrypt.fetch()
+                check(again == nil, "not downloaded again when unchanged")
+            } catch { check(false, "download Redump's LibCrypt files", "\(error)") }
             section("libretro cover download")
             let sonic = FrontendMedia.Game(file: url("/x/segacd/Sonic CD (USA).chd"), system: Systems.byID("mcd")!, systemFolder: url("/x/segacd"),
                                            lookup: "Sonic CD (USA)", name: "Sonic CD", hidden: false)

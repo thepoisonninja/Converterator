@@ -49,7 +49,8 @@ enum DeviceProfile: String, CaseIterable, Identifiable {
         case .pspGames:
             return ["Make: CSO (for a PSP with custom firmware)", "Verify after writing"]
         case .ps2:
-            return ["Make: ZSO (Open PS2 Loader reads it)", "Verify after writing"]
+            return ["Make: ZSO (Open PS2 Loader reads it)", "Verify after writing",
+                    "Library → Download Artwork puts covers in OPL's ART folder"]
         case .xbox:
             return ["Make: XISO", "Verify after writing"]
         case .archive:
@@ -76,6 +77,7 @@ enum DeviceProfile: String, CaseIterable, Identifiable {
         switch self {
         case .steamDeck: return .esde
         case .batocera: return .batocera
+        case .ps2: return .opl
         default: return nil
         }
     }

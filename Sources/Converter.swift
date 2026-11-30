@@ -782,6 +782,8 @@ final class Converter: ObservableObject {
             update(id) { $0.fraction = 0.1 }
         }
 
+        // (The files each game is read from, for its .sbi or CloneCD .sub, before ECM or CloneCD/Alcohol rewriting.)
+        let originals = games
         // ECM-compressed tracks are expanded to their original .bin first (into a temporary folder).
         let expanded = fm.temporaryDirectory.appendingPathComponent("converterator-ecm-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: expanded) }
@@ -827,7 +829,7 @@ final class Converter: ObservableObject {
         for (i, game) in games.enumerated() {
             let w = (span.end - span.start) / Double(games.count)
             let start = span.start + w * Double(i)
-            guard let r = await compressGame(game, id: id, outDir: outDir, span: (start, start + w), patch: patch,
+            guard let r = await compressGame(game, original: originals[i], id: id, outDir: outDir, span: (start, start + w), patch: patch,
                                              patchMember: job.patchMember, patchFromFolder: job.patchFromFolder,
                                              morePatches: job.morePatches,
                                              fail: { fail(games.count > 1 ? "\(game.lastPathComponent): \($0)" : $0) })
@@ -905,7 +907,7 @@ final class Converter: ObservableObject {
 
     /// Compresses one game (.pbp, .cue, .gdi or .iso) to one CHD per disc, plus an .m3u for
     /// multi-disc games. Progress goes into `span` of the job's 0…1. Returns nil after calling `fail`.
-    private func compressGame(_ src: URL, id: UUID, outDir: URL, span: (Double, Double), patch: URL? = nil,
+    private func compressGame(_ src: URL, original: URL? = nil, id: UUID, outDir: URL, span: (Double, Double), patch: URL? = nil,
                               patchMember: String? = nil, patchFromFolder: Bool = false, morePatches: [URL] = [],
                               fail: (String) -> Void) async -> GameResult? {
         let fm = FileManager.default
@@ -1155,18 +1157,24 @@ final class Converter: ObservableObject {
         result.system = system
 
         // LibCrypt: a PAL PlayStation game's .sbi (the protection data emulators need, which a CHD doesn't
-        // hold) goes next to its CHD with the same name.
-        if result.made.count == 1, let sbi = Converter.sbiFile(for: src) {
+        // hold) goes next to its CHD with the same name: its own, Redump's, or one made from a CloneCD .sub.
+        if result.made.count == 1 {
             let dest = result.made[0].deletingPathExtension().appendingPathExtension("sbi")
+            var game: String?
+            if case .match(let g) = redump { game = g }
             if fm.fileExists(atPath: dest.path) && !overwrite {
-                result.extras.append(dest)
-            } else {
+                result.extras.append(dest)   // (already there from before: it goes with the CHD)
+            } else if let found = Converter.libCrypt(for: src, original: original, redumpGame: game, system: system, known: LibCrypt.known()) {
                 try? fm.removeItem(at: dest)
                 do {
-                    try fm.copyItem(at: sbi.resolvingSymlinksInPath(), to: dest)
+                    try found.data.write(to: dest)
                     result.extras.append(dest)
-                    append("  kept its LibCrypt data as \(dest.lastPathComponent)")
-                } catch { append("  couldn't copy \(sbi.lastPathComponent): \(error.localizedDescription)") }
+                    switch found.from {
+                    case .own: append("  kept its LibCrypt data as \(dest.lastPathComponent)")
+                    case .redump: append("  added its LibCrypt data from Redump as \(dest.lastPathComponent) (emulators need it for this game's copy protection)")
+                    case .subchannel: append("  made its LibCrypt data from the CloneCD .sub as \(dest.lastPathComponent) (emulators need it for this game's copy protection)")
+                    }
+                } catch { append("  couldn't write \(dest.lastPathComponent): \(error.localizedDescription)") }
             }
         }
 
@@ -1695,10 +1703,14 @@ final class Converter: ObservableObject {
     nonisolated static func isoRootEntries(_ url: URL) -> [String: (lba: UInt64, size: Int)] {
         guard let h = try? FileHandle(forReadingFrom: url) else { return [:] }
         defer { try? h.close() }
-        func read(_ offset: UInt64, _ count: Int) -> [UInt8] {
+        return isoRootEntries { offset, count in
             guard (try? h.seek(toOffset: offset)) != nil, let d = try? h.read(upToCount: count) else { return [] }
             return [UInt8](d)
         }
+    }
+
+    /// The same, reading the image's bytes with `read` (for CSO and ZSO images too).
+    nonisolated static func isoRootEntries(read: (UInt64, Int) -> [UInt8]) -> [String: (lba: UInt64, size: Int)] {
         func le32(_ b: [UInt8], _ i: Int) -> Int {
             Int(b[i]) | Int(b[i + 1]) << 8 | Int(b[i + 2]) << 16 | Int(b[i + 3]) << 24
         }

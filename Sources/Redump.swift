@@ -264,6 +264,11 @@ final class RedumpDB: ObservableObject {
                     problems.append(name)
                 }
             }
+            // With the PlayStation DAT, Redump's LibCrypt files (see LibCrypt.swift).
+            if wanted.contains("psx") {
+                downloadStatus = "Checking LibCrypt files…"
+                do { try await LibCrypt.fetch() } catch { problems.append("LibCrypt files") }
+            }
             UserDefaults.standard.set(Date(), forKey: "redumpLastCheck")
             isDownloading = false
             let time = Date().formatted(date: .abbreviated, time: .shortened)

@@ -59,10 +59,10 @@ Or download `Converterator.zip` from the [latest release](https://github.com/the
 - **Batches** of any size, with progress for each file and the whole batch, time left, the Dock icon's percentage, and a summary and notification at the end. The Mac won't idle-sleep while converting.
 - **Verify** each CHD with `chdman verify` (or each CSO/ZSO/XISO against its original). A CHD that fails is deleted and the originals are kept.
 - **Multi-disc games** get an `.m3u` playlist so emulators can swap discs.
-- **Save to** the original's folder or one you choose, **sort into a folder per system** (`PlayStation/` or ES-DE style `psx/`), and **copy finished games** to an SD card or other device.
+- **Save to** the original's folder or one you choose, **sort into a folder per system** (`PlayStation/` or ES-DE style `psx/`), and **copy finished games** to an SD card or other device. A game over 4.29 GB isn't copied to a FAT32 card or drive, which can't hold it; the log says why.
 - **Existing CHDs are skipped**, so re-adding a folder only converts what's new.
 - **Move source files to Trash** after a successful conversion (off by default, and off again each time the app starts).
-- **LibCrypt `.sbi` files** next to a PAL PlayStation game travel with its CHD.
+- **LibCrypt `.sbi` files:** about 230 PAL PlayStation discs have copy protection that a CHD can't hold, so emulators need a `.sbi` file next to the CHD. A game's own `.sbi` travels with it. Without one, Converterator adds Redump's (downloaded with the PlayStation DAT), or makes one from a CloneCD `.sub`.
 - **Safety checks:** missing track files are caught when a file is added, free space is checked before each batch and each file, and the list survives quitting or a crash.
 - **Pause** (after this file, or now), **Stop**, and **Retry** for failed files.
 
@@ -85,13 +85,13 @@ IPS, BPS, PPF and xdelta patches are applied to a copy of the game before it's c
   - **Overview:** a running total of games converted and space saved, counts, damage and Redump status, plus **Sort into System Folders…** (with **Undo Last Sort…**), **Add to RetroArch Playlists** and **Download Artwork…**.
   - **Collection:** how much of each system's Redump list you have, with the covers of the games you have and the missing games (filterable, and exportable as CSV).
   - **Copies and Versions:** identical copies (with **Move Extra Copies to Trash…**), and games kept in several regions or versions.
-  - **To Tidy Up:** games not converted yet, originals that already have CHDs, multi-disc games with a disc missing or without a playlist, and patches waiting in your patches folder.
+  - **To Tidy Up:** games not converted yet, originals that already have CHDs, multi-disc games with a disc missing or without a playlist, LibCrypt games without their `.sbi` (with **Add .sbi Files**), and patches waiting in your patches folder.
 
   The report exports as CSV or text.
 - **Check Against Redump:** checks CHDs and RVZs you already have, remembers the results, and can rename matches to their Redump names.
 - **Check for Damage:** reads CHDs and GameCube/Wii discs all the way through to find damage from a failing drive or a bad copy.
 - **Clean Up Originals:** lists disc images that already have their CHD and moves them to the Trash, verifying each CHD first.
-- **Download Artwork:** downloads each game's cover from libretro's thumbnail collection, for ES-DE (into `downloaded_media`, including on an EmuDeck card) or Batocera and RetroBat (an `images` folder and `gamelist.xml` in each system folder). It keeps covers and entries you already have.
+- **Download Artwork:** downloads each game's cover from libretro's thumbnail collection, for ES-DE (into `downloaded_media`, including on an EmuDeck card), Batocera and RetroBat (an `images` folder and `gamelist.xml` in each system folder), or Open PS2 Loader (its `ART` folder, named by each disc's ID, like `SLUS_200.62_COV.jpg`, read from inside each ISO or ZSO). It keeps covers and entries you already have.
 
 ### Working with other apps
 - **RetroArch playlists:** converted games can be added to their system's playlist automatically, with the `.m3u` standing in for a multi-disc game.
@@ -104,7 +104,7 @@ IPS, BPS, PPF and xdelta patches are applied to a copy of the game before it's c
 ### Updates, privacy and help
 - **Updates:** Converterator checks for a newer version when it opens (turn this off in **Settings → Updates**), and when you choose **Check for Updates**. It downloads the release, checks it's signed with the same Developer ID and approved by Gatekeeper, then installs it and relaunches.
 - The app connects to the internet only to:
-  - download Redump DATs, once a day at most, which you can turn off
+  - download Redump DATs (and, with the PlayStation DAT, Redump's LibCrypt files), once a day at most, which you can turn off
   - check for updates when it opens (unless turned off) and when you ask
   - download covers when you click Download Artwork, or when **Show covers** is on
 
@@ -136,7 +136,7 @@ cd Converterator
 
 `build.sh` downloads the bundled tools into `vendor/` (each checked against its SHA-256), compiles the app for Apple Silicon and Intel, merges them with `lipo`, and signs the result ad-hoc as `Converterator.app`.
 
-**Tests:** `./tests/test.sh` builds small sample discs and checks conversion (including CloneCD, Alcohol, DiscJuggler and cdrdao images), extraction, patches, Redump matching, the Library tools, XISO, artwork, covers, device profiles, the Shortcuts actions and the updater's checks. It takes about a minute, and `--network` adds a real redump.org and libretro download. It runs on every push, on an Apple Silicon and an Intel Mac.
+**Tests:** `./tests/test.sh` builds small sample discs and checks conversion (including CloneCD, Alcohol, DiscJuggler and cdrdao images), extraction, patches, Redump matching, LibCrypt files, the Library tools, XISO, artwork (including Open PS2 Loader's), covers, device profiles, the Shortcuts actions and the updater's checks. It takes about a minute, and `--network` adds real redump.org (a DAT and the LibCrypt files) and libretro downloads. It runs on every push, on an Apple Silicon and an Intel Mac.
 
 **Releasing:** `./release.sh 1.2.3 notes.md` runs the tests, then builds and notarizes, publishes the GitHub release, checks the download, and updates the Homebrew cask. `--dry-run` only runs the checks. It needs a Developer ID Application certificate and a saved notarization login:
 
@@ -150,7 +150,7 @@ xcrun notarytool store-credentials converterator-notary --apple-id YOUR_APPLE_ID
 
 | Path | Purpose |
 |---|---|
-| `Sources/` | The app, one file per area: `Converter.swift` (the queue and conversion), `Redump.swift`, `Patcher.swift`, `LibraryReport.swift`, `LibraryWindow.swift`, `CHDCheck.swift`, `DamageCheck.swift`, `Cleanup.swift`, `Frontends.swift`, `ArtworkView.swift` and `Covers.swift` (artwork and covers), `DiscImages.swift` (CloneCD, Alcohol, DiscJuggler), `Profiles.swift` (device profiles and the running total), `Xbox.swift` (XISO), `CSO.swift`, `PBP.swift`, `ECM.swift`, `Nintendo.swift`, `Systems.swift`, `RetroArch.swift`, `Shortcuts.swift`, `Updates.swift`, and the windows and menus. |
+| `Sources/` | The app, one file per area: `Converter.swift` (the queue and conversion), `Redump.swift`, `Patcher.swift`, `LibraryReport.swift`, `LibraryWindow.swift`, `CHDCheck.swift`, `DamageCheck.swift`, `Cleanup.swift`, `Frontends.swift`, `ArtworkView.swift` and `Covers.swift` (artwork and covers), `DiscImages.swift` (CloneCD, Alcohol, DiscJuggler), `LibCrypt.swift`, `OPL.swift` (Open PS2 Loader covers, reading CSO/ZSO, FAT32), `Profiles.swift` (device profiles and the running total), `Xbox.swift` (XISO), `CSO.swift`, `PBP.swift`, `ECM.swift`, `Nintendo.swift`, `Systems.swift`, `RetroArch.swift`, `Shortcuts.swift`, `Updates.swift`, and the windows and menus. |
 | `tests/` | `test.sh`, `Tests.swift`, and scripts that make ECM, RAR and PS1 test discs. |
 | `build.sh`, `release.sh`, `notarize.sh` | Build, release, and Developer ID signing and notarization. |
 | `.github/workflows/` | The tests, and the builds of the bundled chdman, dolphin-tool and maxcso. |
@@ -169,7 +169,7 @@ Converterator's own code is under the [MIT License](LICENSE). It runs these tool
 | [xdelta](https://github.com/jmacd/xdelta) by Joshua MacDonald | xdelta patches | Apache-2.0 |
 | [7-Zip](https://www.7-zip.org) by Igor Pavlov | `.7z` and `.rar` | LGPL, with the unRAR restriction |
 
-Converterator reads ECM (Neill Corlett's format), the Xbox's file system (XDVDFS), and CloneCD, Alcohol and DiscJuggler images with its own code. It follows the layouts documented in [psx-spx](https://problemkaputt.de/psx-spx.htm).
+Converterator reads ECM (Neill Corlett's format), the Xbox's file system (XDVDFS), CloneCD, Alcohol and DiscJuggler images, CSO/ZSO images and CloneCD subchannel data (for LibCrypt) with its own code. It follows the layouts documented in [psx-spx](https://problemkaputt.de/psx-spx.htm).
 
 ### How the bundled tools are built
 

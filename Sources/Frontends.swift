@@ -14,9 +14,15 @@ final class StopFlag: @unchecked Sendable {
 }
 
 enum Frontend: String, CaseIterable, Identifiable, Sendable {
-    case esde, batocera
+    case esde, batocera, opl
     var id: String { rawValue }
-    var label: String { self == .esde ? "ES-DE" : "Batocera / RetroBat" }
+    var label: String {
+        switch self {
+        case .esde: return "ES-DE"
+        case .batocera: return "Batocera / RetroBat"
+        case .opl: return "Open PS2 Loader"
+        }
+    }
 }
 
 enum FrontendMedia {
@@ -157,6 +163,8 @@ enum FrontendMedia {
         case .esde:
             return esdeMedia?.appendingPathComponent(game.systemFolder.lastPathComponent).appendingPathComponent("covers")
                 .appendingPathComponent(game.relativeBase + ".png")
+        case .opl:
+            return nil   // (see OPL.swift)
         }
     }
 
@@ -241,6 +249,7 @@ enum FrontendMedia {
     struct Outcome: Sendable {
         var games = 0, downloaded = 0, alreadyHad = 0, notFound: [String] = [], listed = 0, gamelists = 0
         var unplaced: [URL] = []
+        var noID: [String] = []   // (Open PS2 Loader) discs whose ID couldn't be read
         var errors: [String] = []
         var cancelled = false
     }
@@ -252,6 +261,7 @@ enum FrontendMedia {
                                 checked: [String: RedumpCache.Entry], fetch: Fetch = download,
                                 progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in },
                                 cancelled: @escaping @Sendable () -> Bool = { false }) async -> Outcome {
+        if frontend == .opl { return await OPL.add(folder: folder, fetch: fetch, progress: progress, cancelled: cancelled) }
         var out = Outcome()
         let fm = FileManager.default
         // Each address fetched once (a game's discs often link to the same picture).
@@ -301,6 +311,7 @@ enum FrontendMedia {
                 let gl = media.deletingLastPathComponent().appendingPathComponent("gamelists", isDirectory: true)
                 guard fm.fileExists(atPath: gl.path) else { continue }
                 lists.append((gl.appendingPathComponent(dir.lastPathComponent).appendingPathComponent("gamelist.xml"), gs))
+            case .opl: continue
             }
         }
         for (file, gs) in lists {
@@ -321,6 +332,12 @@ enum FrontendMedia {
         if !o.notFound.isEmpty {
             parts.append("No cover found for \(o.notFound.count) (covers are found by Redump's names; check them against Redump or rename them first)"
                          + ": " + o.notFound.prefix(3).joined(separator: ", ") + (o.notFound.count > 3 ? "…" : "") + ".")
+        }
+        if !o.noID.isEmpty {
+            parts.append("Couldn't read the disc ID of \(o.noID.count) (OPL names covers by it): " + o.noID.prefix(3).joined(separator: ", ") + (o.noID.count > 3 ? "…" : "") + ".")
+        }
+        if frontend == .opl && o.games == 0 && !o.cancelled {
+            return "No games found. Choose the drive's top folder, the one with the DVD and CD folders in it."
         }
         if o.gamelists > 0 { parts.append("Updated \(o.listed) entr\(o.listed == 1 ? "y" : "ies") in \(o.gamelists) gamelist.xml file\(o.gamelists == 1 ? "" : "s").") }
         if !o.unplaced.isEmpty {

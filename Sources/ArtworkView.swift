@@ -1,4 +1,5 @@
-// Library → Download Artwork: box art and game lists for ES-DE, Batocera and RetroBat (see Frontends.swift).
+// Library → Download Artwork: box art and game lists for ES-DE, Batocera and RetroBat (see Frontends.swift), and
+// covers for Open PS2 Loader (see OPL.swift).
 import SwiftUI
 import AppKit
 
@@ -8,6 +9,10 @@ final class ArtworkDownload: ObservableObject {
 
     /// The folder of games (system folders inside it); starts as the Library Report's folder.
     @Published var folder: URL?
+    /// The Open PS2 Loader drive (kept apart: it's a USB drive or share, not the ROMs folder).
+    @Published var oplFolder: URL? {
+        didSet { UserDefaults.standard.set(oplFolder, forKey: "oplFolder") }
+    }
     @Published var frontend: Frontend {
         didSet { UserDefaults.standard.set(frontend.rawValue, forKey: "artworkFrontend") }
     }
@@ -22,7 +27,11 @@ final class ArtworkDownload: ObservableObject {
     init() {
         frontend = Frontend(rawValue: UserDefaults.standard.string(forKey: "artworkFrontend") ?? "") ?? .esde
         chosenMedia = UserDefaults.standard.url(forKey: "esdeMediaFolder")
+        oplFolder = UserDefaults.standard.url(forKey: "oplFolder")
     }
+
+    /// The games folder for the chosen frontend.
+    var gamesFolder: URL? { frontend == .opl ? oplFolder : folder }
 
     var isRunning: Bool { progress != nil }
 
@@ -30,7 +39,7 @@ final class ArtworkDownload: ObservableObject {
     var esdeMedia: URL? { folder.flatMap { FrontendMedia.esdeMediaFolder(for: $0, chosen: chosenMedia) } ?? chosenMedia }
 
     func start() {
-        guard let folder, !isRunning else { return }
+        guard let folder = gamesFolder, !isRunning else { return }
         let frontend = frontend
         let media = frontend == .esde ? esdeMedia : nil
         if frontend == .esde && media == nil {
@@ -48,6 +57,7 @@ final class ArtworkDownload: ObservableObject {
             progress = nil
             var text = FrontendMedia.describe(o, frontend: frontend)
             if frontend == .esde, let media { text += " Covers are in \(media.path(percentEncoded: false))." }
+            if frontend == .opl, o.downloaded > 0 { text += " Covers are in \(OPL.artFolder(OPL.root(for: folder)).path(percentEncoded: false))." }
             message = text
         }
     }
@@ -61,15 +71,19 @@ struct ArtworkView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Downloads each game's cover from libretro's thumbnail collection (the one RetroArch uses) and adds the games to your frontend's game list with their names. Covers are found by each game's Redump name, so check games against Redump or name them as in Redump first. Covers and game list entries you already have are kept.")
+            Text(a.frontend == .opl
+                 ? "Downloads each PS2 game's cover from libretro's thumbnail collection (the one RetroArch uses) into Open PS2 Loader's ART folder. Covers are found by each game's file name, so name games as in Redump first (“Gran Turismo 4 (USA).zso”). Covers you already have are kept."
+                 : "Downloads each game's cover from libretro's thumbnail collection (the one RetroArch uses) and adds the games to your frontend's game list with their names. Covers are found by each game's Redump name, so check games against Redump or name them as in Redump first. Covers and game list entries you already have are kept.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 12) {
                 GridRow {
                     Text("Games:").gridColumnAlignment(.trailing)
                     HStack {
-                        Text(a.folder?.path(percentEncoded: false) ?? "Choose your ROMs folder, with a folder per system inside (psx, PlayStation…).")
-                            .foregroundStyle(a.folder == nil ? .secondary : .primary).lineLimit(1).truncationMode(.head)
+                        Text(a.gamesFolder?.path(percentEncoded: false) ?? (a.frontend == .opl
+                             ? "Choose your Open PS2 Loader drive: the folder with DVD and CD in it."
+                             : "Choose your ROMs folder, with a folder per system inside (psx, PlayStation…)."))
+                            .foregroundStyle(a.gamesFolder == nil ? .secondary : .primary).lineLimit(1).truncationMode(.head)
                         Spacer()
                         Button("Choose…") { choose(media: false) }
                     }
@@ -93,6 +107,9 @@ struct ArtworkView: View {
                             }
                             Text("downloaded_media/<system>/covers. On an EmuDeck card it's Emulation/tools/downloaded_media, found by itself. ES-DE's own game lists get the names when they're on this Mac.")
                                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        } else if a.frontend == .opl {
+                            Text("The ART folder on the drive, named by each disc's ID as OPL expects (SLUS_200.62_COV.jpg), at the size OPL shows them (140 × 200). Games are the ISOs and ZSOs in the DVD and CD folders.")
+                                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         } else {
                             Text("An images folder in each system folder, and each system folder's gamelist.xml gets the names and covers. The discs of a multi-disc game are hidden behind its .m3u.")
                                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -112,7 +129,7 @@ struct ArtworkView: View {
                     Button("Download Artwork") { a.start() }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(a.folder == nil || (a.frontend == .esde && a.esdeMedia == nil))
+                        .disabled(a.gamesFolder == nil || (a.frontend == .esde && a.esdeMedia == nil))
                 }
             }
             if !a.message.isEmpty {
@@ -130,10 +147,11 @@ struct ArtworkView: View {
         p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = media
         p.prompt = "Choose"
         p.message = media ? "Choose ES-DE's downloaded_media folder (in ES-DE's folder, or Emulation/tools on an EmuDeck card)."
+                          : a.frontend == .opl ? "Choose your Open PS2 Loader drive or folder: the one with DVD and CD in it."
                           : "Choose your folder of games, with a folder per system inside."
         let done: (NSApplication.ModalResponse) -> Void = { r in
             guard r == .OK, let u = p.url else { return }
-            if media { a.chosenMedia = u } else { a.folder = u }
+            if media { a.chosenMedia = u } else if a.frontend == .opl { a.oplFolder = u } else { a.folder = u }
             a.message = ""
         }
         if let w = NSApp.keyWindow { p.beginSheetModal(for: w, completionHandler: done) } else { done(p.runModal()) }

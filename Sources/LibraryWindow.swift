@@ -90,7 +90,7 @@ struct LibraryWindow: View {
         case .copies: return (m.report?.identical.count ?? 0) + (m.report?.versions.count ?? 0)
         case .tidy:
             guard let r = m.report else { return 0 }
-            return r.unconverted.count + r.leftovers.count + r.missingDiscs.count + r.patchOffers.count + r.needsPlaylist.count
+            return r.unconverted.count + r.leftovers.count + r.missingDiscs.count + r.patchOffers.count + r.needsPlaylist.count + r.missingSBI.count
         case .redump: return redumpCheck.isRunning ? redumpCheck.items.filter { $0.state == .waiting }.count : 0
         case .damage: return damage.items.filter { $0.state == .damaged }.count
         default: return 0
