@@ -224,40 +224,37 @@ struct ContentView: View {
     }
 
     private var dropPrompt: some View {
-        // Scrolls rather than overlapping when the window is short; centred when there's room.
-        GeometryReader { geo in
-            ScrollView {
-                VStack(spacing: 12) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "opticaldisc").font(.system(size: 26)).foregroundStyle(.secondary)
-                        Text("Drop disc images or folders here").font(.title3)
-                    }
-                    Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 7) {
-                        if c.outputFormat == .pbp {
-                            formatRow("PlayStation discs", "BIN/CUE, ISO, ECM, CHD", "PBP")
-                        } else if c.outputFormat == .cso {
-                            formatRow("PSP games", "ISO, CHD", "CSO")
-                            formatRow("PS2 games", "ISO, DVD CHD", "ZSO (for OPL)")
-                        } else if c.outputFormat == .xiso {
-                            formatRow("Xbox games", "ISO (Redump), DVD CHD", "XISO (for xemu)")
-                        } else {
-                            formatRow("CD and DVD images", "BIN/CUE, GDI, ISO, ECM", "CHD")
-                            formatRow("GameCube and Wii", "ISO, GCM, WBFS, CISO, GCZ, WIA", "RVZ")
-                            formatRow("PS1 Classics", "PBP", "CHD")
-                        }
-                        formatRow("Archives", "ZIP, 7Z, RAR", "unpacked, then converted")
-                        if c.outputFormat == .chd {
-                            formatRow("Back again", "CHD, RVZ", "BIN/CUE, GDI or ISO")
-                        }
-                    }
-                    .font(.callout)
-                    .padding(.vertical, 12).padding(.horizontal, 16)
-                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
-                }
-                .padding(.horizontal, 24).padding(.vertical, 14)
-                .frame(maxWidth: .infinity, minHeight: geo.size.height)
+        // Always shown in full (the window can't be made shorter than it needs), centred when there's room.
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "opticaldisc").font(.system(size: 26)).foregroundStyle(.secondary)
+                Text("Drop disc images or folders here").font(.title3)
             }
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 7) {
+                if c.outputFormat == .pbp {
+                    formatRow("PlayStation discs", "BIN/CUE, ISO, ECM, CHD", "PBP")
+                } else if c.outputFormat == .cso {
+                    formatRow("PSP games", "ISO, CHD", "CSO")
+                    formatRow("PS2 games", "ISO, DVD CHD", "ZSO (for OPL)")
+                } else if c.outputFormat == .xiso {
+                    formatRow("Xbox games", "ISO (Redump), DVD CHD", "XISO (for xemu)")
+                } else {
+                    formatRow("CD and DVD images", "BIN/CUE, GDI, ISO, ECM", "CHD")
+                    formatRow("GameCube and Wii", "ISO, GCM, WBFS, CISO, GCZ, WIA", "RVZ")
+                    formatRow("PS1 Classics", "PBP", "CHD")
+                }
+                formatRow("Archives", "ZIP, 7Z, RAR", "unpacked, then converted")
+                if c.outputFormat == .chd {
+                    formatRow("Back again", "CHD, RVZ", "BIN/CUE, GDI or ISO")
+                }
+            }
+            .font(.callout)
+            .padding(.vertical, 12).padding(.horizontal, 16)
+            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
         }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 24).padding(.vertical, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// Where translation and other patches go: each is given to the game it was made for.
