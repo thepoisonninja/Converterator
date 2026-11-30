@@ -3,7 +3,7 @@
 import SwiftUI
 
 enum LibraryPage: String, CaseIterable, Identifiable, Hashable {
-    case overview, collection, copies, tidy, redump, damage, cleanup
+    case overview, collection, copies, tidy, redump, damage, artwork, cleanup
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -13,6 +13,7 @@ enum LibraryPage: String, CaseIterable, Identifiable, Hashable {
         case .tidy: return "To Tidy Up"
         case .redump: return "Check Against Redump"
         case .damage: return "Check for Damage"
+        case .artwork: return "Download Artwork"
         case .cleanup: return "Clean Up Originals"
         }
     }
@@ -24,6 +25,7 @@ enum LibraryPage: String, CaseIterable, Identifiable, Hashable {
         case .tidy: return "checklist"
         case .redump: return "checkmark.seal"
         case .damage: return "waveform.path.ecg"
+        case .artwork: return "photo.on.rectangle"
         case .cleanup: return "trash"
         }
     }
@@ -71,6 +73,7 @@ struct LibraryWindow: View {
                 switch nav.page ?? .overview {
                 case .redump: CHDCheckView()
                 case .damage: DamageCheckView()
+                case .artwork: ArtworkView()
                 case .cleanup: CleanupView()
                 case let p: LibraryView(page: p)
                 }

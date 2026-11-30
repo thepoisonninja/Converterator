@@ -496,59 +496,6 @@ final class Library: ObservableObject {
         message = parts.joined(separator: " ")
     }
 
-    // MARK: Box art and game lists
-
-    @Published var artProgress: (done: Int, total: Int)?
-    private var artStop = StopFlag()
-
-    /// Asks which frontend, finds ES-DE's media folder (or asks for it), then downloads covers and writes game lists.
-    func addBoxArt() {
-        guard let folder, artProgress == nil else { return }
-        let a = NSAlert()
-        a.messageText = "Add box art and game lists for which frontend?"
-        a.informativeText = "Each game's cover is downloaded from libretro's thumbnail collection, found by its Redump name, and the games are added to the frontend's gamelist.xml with their names. Covers and game list entries you already have are kept.\n\n"
-            + "ES-DE: covers go in ES-DE's downloaded_media folder (on an EmuDeck card, Emulation/tools/downloaded_media).\n"
-            + "Batocera and RetroBat: covers go in an images folder inside each system folder, next to its gamelist.xml.\n\n"
-            + "Games need to be in a folder per system (psx, PlayStation…)."
-        a.addButton(withTitle: "ES-DE")
-        a.addButton(withTitle: "Batocera / RetroBat")
-        a.addButton(withTitle: "Cancel")
-        let frontend: Frontend
-        switch a.runModal() {
-        case .alertFirstButtonReturn: frontend = .esde
-        case .alertSecondButtonReturn: frontend = .batocera
-        default: return
-        }
-        var media: URL?
-        if frontend == .esde {
-            let saved = UserDefaults.standard.url(forKey: "esdeMediaFolder")
-            media = FrontendMedia.esdeMediaFolder(for: folder, chosen: saved)
-            if media == nil {
-                let p = NSOpenPanel()
-                p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
-                p.message = "Choose ES-DE's downloaded_media folder (in ES-DE's folder, or Emulation/tools on an EmuDeck card)."
-                p.prompt = "Choose"
-                guard p.runModal() == .OK, let u = p.url else { return }
-                media = u
-                UserDefaults.standard.set(u, forKey: "esdeMediaFolder")
-            }
-        }
-        let index = RedumpDB.shared.index, checked = RedumpCache.all()
-        let stop = StopFlag(); artStop = stop
-        artProgress = (0, 0)
-        message = ""
-        Task {
-            let o = await FrontendMedia.add(folder: folder, frontend: frontend, esdeMedia: media, index: index, checked: checked,
-                                            progress: { done, total in Task { @MainActor in if self.artProgress != nil { self.artProgress = (done, total) } } },
-                                            cancelled: { stop.isSet })
-            artProgress = nil
-            var text = FrontendMedia.describe(o, frontend: frontend)
-            if frontend == .esde, let media { text += " Covers are in \(media.path(percentEncoded: false))." }
-            message = text
-        }
-    }
-
-    func stopBoxArt() { artStop.set() }
 
     func makePlaylists() {
         guard let report else { return }
@@ -596,13 +543,6 @@ struct LibraryView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
             }
-            if let p = m.artProgress {
-                HStack {
-                    ProgressView(value: p.total == 0 ? 0 : Double(p.done), total: Double(max(p.total, 1))).frame(maxWidth: 240)
-                    Text("Getting box art: \(p.done) of \(p.total)…").font(.callout).monospacedDigit()
-                    Button("Stop") { m.stopBoxArt() }
-                }
-            }
             if !m.message.isEmpty { Text(m.message).font(.callout).textSelection(.enabled) }
         }
         .padding(16)
@@ -640,9 +580,8 @@ struct LibraryView: View {
                         }
                         Button("Add to RetroArch Playlists") { m.addToRetroArch() }
                             .help("Adds every game here to RetroArch's playlist for its system.")
-                        Button("Add Box Art and Game Lists…") { m.addBoxArt() }
+                        Button("Download Artwork…") { ArtworkDownload.shared.folder = m.folder; openWindow.library(.artwork) }
                             .help("Downloads each game's cover for ES-DE or for Batocera and RetroBat, and adds the games to their gamelist.xml with their names. Games need to be in a folder per system.")
-                            .disabled(m.artProgress != nil)
                         Spacer()
                     }
                     .disabled(c.isRunning)

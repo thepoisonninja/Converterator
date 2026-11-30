@@ -77,6 +77,7 @@ struct AppCommands: Commands {
             Button("Library Report…") { openWindow.library(.overview) }
             Button("Check Against Redump…") { openWindow.library(.redump) }
             Button("Check for Damaged Files…") { openWindow.library(.damage) }
+            Button("Download Artwork…") { openWindow.library(.artwork) }
             Button("Clean Up Originals…") { openWindow.library(.cleanup) }
         }
         CommandMenu("Convert") {
