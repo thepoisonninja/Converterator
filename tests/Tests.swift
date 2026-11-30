@@ -1182,6 +1182,9 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             func le16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF)] }
             func le32(_ v: Int) -> [UInt8] { (0..<4).map { UInt8(truncatingIfNeeded: v >> (8 * $0)) } }
             func le64(_ v: Int) -> [UInt8] { (0..<8).map { UInt8(truncatingIfNeeded: v >> (8 * $0)) } }
+            // (Joins byte arrays; long chains of + are too slow for older compilers to type-check.)
+            func cat(_ parts: [UInt8]...) -> [UInt8] { parts.flatMap { $0 } }
+            func zeros(_ n: Int) -> [UInt8] { [UInt8](repeating: 0, count: n) }
             let data = try! Data(contentsOf: F.appendingPathComponent("cd/game.bin"))   // "Good Game (USA)" in the test DAT
             let n = data.count / 2352
             let audio = Data((0..<(2352 * 300)).map { UInt8(truncatingIfNeeded: $0 &* 13 &+ 5) })
@@ -1234,7 +1237,7 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             mds.replaceSubrange(0..<16, with: Array("MEDIA DESCRIPTOR".utf8)); mds[0x10] = 1; mds[0x11] = 5
             mds.replaceSubrange(0x14..<0x16, with: le16(1)); mds.replaceSubrange(0x50..<0x54, with: le32(0x58))
             let blocksAt = 0x58 + 0x18, extrasAt = blocksAt + 3 * 0x50, footerAt = extrasAt + 3 * 8, nameAt = footerAt + 16
-            mds += le32(-150) + le32(n + 450) + le16(1) + [3, 1] + le16(1) + le16(2) + le32(0) + le32(blocksAt)
+            mds += cat(le32(-150), le32(n + 450), le16(1), [3, 1], le16(1), le16(2), le32(0), le32(blocksAt))
             var lead = [UInt8](repeating: 0, count: 0x50); lead[4] = 0xA0; mds += lead
             func block(_ mode: UInt8, _ point: UInt8, _ extra: Int, _ plba: Int, _ offset: Int) -> [UInt8] {
                 var b = [UInt8](repeating: 0, count: 0x50)
@@ -1244,9 +1247,9 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
                 b.replaceSubrange(0x30..<0x34, with: le32(1)); b.replaceSubrange(0x34..<0x38, with: le32(footerAt))
                 return b
             }
-            mds += block(0xEC, 1, extrasAt + 8, 0, 0) + block(0xA9, 2, extrasAt + 16, n + 150, n * 2448)
-            mds += le32(0) + le32(0) + le32(0) + le32(n) + le32(150) + le32(300)
-            mds += le32(nameAt) + [0] + [UInt8](repeating: 0, count: 11) + Array("*.mdf".utf8) + [0]
+            mds += cat(block(0xEC, 1, extrasAt + 8, 0, 0), block(0xA9, 2, extrasAt + 16, n + 150, n * 2448))
+            mds += cat(le32(0), le32(0), le32(0), le32(n), le32(150), le32(300))
+            mds += cat(le32(nameAt), [0], zeros(11), Array("*.mdf".utf8), [0])
             let mdsURL = di.appendingPathComponent("Alcohol Game.mds")
             try? Data(mds).write(to: mdsURL)
             let mdsTracks = (try? DiscImages.tracks(mdsURL)) ?? []
@@ -1269,15 +1272,14 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             // DiscJuggler: two sessions (an audio track, then a Mode 2 data track in 2336-byte sectors), pregaps stored
             let mode2 = Data((0..<(2336 * 550)).map { UInt8(truncatingIfNeeded: $0 &* 7 &+ 1) })
             let session1 = silence + audio
-            func header() -> [UInt8] { [0xFF, 0xFF, 0, 0, 1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0x64, 5, 0x2A, 2, 0] + [UInt8](repeating: 0, count: 29) + le16(0x98) }
+            func header() -> [UInt8] { cat([0xFF, 0xFF, 0, 0, 1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0x64, 5, 0x2A, 2, 0], zeros(29), le16(0x98)) }
             func track(_ mode: Int, _ number: Int, _ session: Int, _ start: Int, _ length: Int, _ readMode: Int) -> [UInt8] {
-                header() + le16(2) + le32(150) + le32(length - 150) + le32(0) + [0, 0] + le32(mode) + le32(0) + le32(session) + le32(number)
-                    + le32(start) + le32(length) + [UInt8](repeating: 0, count: 16) + le32(readMode) + le32(mode == 0 ? 0 : 4)
-                    + [UInt8](repeating: 0, count: 9 + 12 + 4 + 99)
+                cat(header(), le16(2), le32(150), le32(length - 150), le32(0), [0, 0], le32(mode), le32(0), le32(session), le32(number),
+                    le32(start), le32(length), zeros(16), le32(readMode), le32(mode == 0 ? 0 : 4), zeros(9 + 12 + 4 + 99))
             }
-            func sessionBlock(_ tracks: Int) -> [UInt8] { [0, UInt8(tracks)] + [UInt8](repeating: 0, count: 7) + [1, 0, 0, 0, 0xFF, 0xFF] }
-            var descriptor: [UInt8] = [2] + sessionBlock(1) + track(0, 0, 0, 0, 450, 2) + sessionBlock(1) + track(2, 1, 1, 11850, 550, 1) + sessionBlock(0)
-            descriptor += header() + le32(12400) + [0] + [UInt8](repeating: 0, count: 0x5F - 0x35 - 8) + le32(0x80000006)
+            func sessionBlock(_ tracks: Int) -> [UInt8] { cat([0, UInt8(tracks)], zeros(7), [1, 0, 0, 0, 0xFF, 0xFF]) }
+            var descriptor: [UInt8] = cat([2], sessionBlock(1), track(0, 0, 0, 0, 450, 2), sessionBlock(1), track(2, 1, 1, 11850, 550, 1), sessionBlock(0))
+            descriptor += cat(header(), le32(12400), [0], zeros(0x5F - 0x35 - 8), le32(0x80000006))
             descriptor += le32(descriptor.count + 4)
             let cdi = di.appendingPathComponent("Juggler Game.cdi")
             try? (session1 + mode2 + Data(descriptor)).write(to: cdi)
