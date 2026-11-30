@@ -3,7 +3,7 @@
 import SwiftUI
 
 enum LibraryPage: String, CaseIterable, Identifiable, Hashable {
-    case overview, collection, copies, tidy, redump, damage, artwork, cleanup
+    case overview, collection, copies, tidy, redump, damage, cleanup, artwork
     var id: String { rawValue }
     var title: String {
         switch self {

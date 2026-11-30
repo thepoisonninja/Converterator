@@ -77,8 +77,8 @@ struct AppCommands: Commands {
             Button("Library Report…") { openWindow.library(.overview) }
             Button("Check Against Redump…") { openWindow.library(.redump) }
             Button("Check for Damaged Files…") { openWindow.library(.damage) }
-            Button("Download Artwork…") { openWindow.library(.artwork) }
             Button("Clean Up Originals…") { openWindow.library(.cleanup) }
+            Button("Download Artwork…") { openWindow.library(.artwork) }
         }
         CommandMenu("Convert") {
             Button(c.isPaused ? "Resume" : "Convert") { NotificationCenter.default.post(name: .startConverting, object: nil) }
