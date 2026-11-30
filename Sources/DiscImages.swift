@@ -351,7 +351,8 @@ enum DiscImages {
             }
             return [base + ".mdf"]
         case "toc":
-            guard let text = try? String(contentsOf: url, encoding: .utf8) ?? String(contentsOf: url, encoding: .isoLatin1) else { return [] }
+            // (cdrdao writes file names as they are, so a .toc from an older system may be in Latin-1)
+            guard let text = (try? String(contentsOf: url, encoding: .utf8)) ?? (try? String(contentsOf: url, encoding: .isoLatin1)) else { return [] }
             var names: [String] = []
             for raw in text.components(separatedBy: .newlines) {
                 let line = raw.trimmingCharacters(in: .whitespaces)

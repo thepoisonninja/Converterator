@@ -1301,6 +1301,12 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             try? "CD_ROM_XA\n\nTRACK MODE2_RAW\nDATAFILE \"toc game.bin\" \(DiscImages.msf(n))\n".write(to: di.appendingPathComponent("Toc Game.toc"), atomically: true, encoding: .utf8)
             check(Converter.sourceFiles(for: di.appendingPathComponent("Toc Game.toc")).map(\.lastPathComponent) == ["Toc Game.toc", "toc game.bin"],
                   "a .toc's data files are its originals")
+            // A .toc saved in Latin-1 (not valid UTF-8) is still read
+            let latin = di.appendingPathComponent("Latin.toc")
+            try? "CD_ROM\nTRACK MODE1\nDATAFILE \"Pokémon Café.bin\"\n".data(using: .isoLatin1)?.write(to: latin)
+            check(DiscImages.dataFileNames(latin) == ["Pokémon Café.bin"], "a Latin-1 .toc's file names are read",
+                  DiscImages.dataFileNames(latin).joined(separator: ", "))
+            try? FileManager.default.removeItem(at: latin)
             jobs = await runBatch([di.appendingPathComponent("Toc Game.toc")])
             check(job(jobs, "Toc Game.toc")?.state == .done && extracted(di.appendingPathComponent("Toc Game.chd")).values.contains(data),
                   "a cdrdao .toc becomes a CHD", job(jobs, "Toc Game.toc")?.detail ?? "")
