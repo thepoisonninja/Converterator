@@ -253,7 +253,7 @@ struct ContentView: View {
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
         }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 24).padding(.vertical, 14)
+        .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
