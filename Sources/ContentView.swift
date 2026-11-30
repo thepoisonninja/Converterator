@@ -69,7 +69,7 @@ struct ContentView: View {
         }
         .frame(minWidth: 600, minHeight: 420)
         .toolbar { toolbarContent }
-        .navigationSubtitle(progressSubtitle)
+        .modifier(TitleBeforeToolbar(subtitle: progressSubtitle))
         .sheet(isPresented: $showWelcome) {
             WelcomeView { showWelcome = false; welcomeShown = true }
         }
@@ -618,11 +618,36 @@ struct ContentView: View {
         .font(.caption)
     }
 
+    /// The app's name (and progress while converting), at the start of the toolbar, before its buttons.
+    private var titleView: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Converterator").font(.headline)
+            if !progressSubtitle.isEmpty {
+                Text(progressSubtitle).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+        .padding(.horizontal, 6)
+        .fixedSize()
+    }
+
+    private var libraryButton: some View {
+        Button { openWindow.library(LibraryNav.shared.page ?? .overview) } label: { Label("Library", systemImage: "books.vertical") }
+            .help("Open the Library: the Library Report, Check Against Redump, Check for Damage and Clean Up Originals (⇧⌘L)")
+            .modifier(OwnGlass())
+    }
+
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
-        ToolbarItemGroup(placement: .navigation) {
+        if #available(macOS 26, *) {
+            ToolbarItem(placement: .navigation) { titleView }.sharedBackgroundVisibility(.hidden)
+        } else if #available(macOS 15, *) {
+            ToolbarItem(placement: .navigation) { titleView }
+        }
+        ToolbarItem(placement: .navigation) {
             Button(action: pickFiles) { Label("Add Files", systemImage: "plus") }
                 .help("Add Files… (⌘O)")
                 .disabled(c.isRunning)
+        }
+        ToolbarItem(placement: .navigation) {
             Menu {
                 Button("Clear Finished", action: c.clearFinished)
                 Button("Retry Failed", action: c.retryFailed)
@@ -630,10 +655,20 @@ struct ContentView: View {
             } label: { Label("Clear", systemImage: "xmark.bin") }
                 .help("Clear finished files, retry failed ones, or clear the whole list")
                 .disabled(c.isRunning || c.jobs.isEmpty)
+        }
+        ToolbarItem(placement: .navigation) {
             Toggle(isOn: $showLog) { Label("Log", systemImage: "text.alignleft") }
                 .help("Show or Hide Log (⌘L)")
-            Button { openWindow.library(LibraryNav.shared.page ?? .overview) } label: { Label("Library", systemImage: "books.vertical") }
-                .help("Open the Library: the Library Report, Check Against Redump, Check for Damage and Clean Up Originals (⇧⌘L)")
+        }
+        if #available(macOS 26, *) {
+            ToolbarSpacer(.fixed, placement: .navigation)
+            // Its own button, not joined to Log's (macOS 26 draws neighbouring toolbar buttons as one capsule).
+            ToolbarItem(placement: .navigation) { libraryButton }.sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .navigation) { libraryButton }
+        }
+        if #available(macOS 26, *) {
+            ToolbarSpacer(.flexible)
         }
         ToolbarItemGroup(placement: .primaryAction) {
             if c.isRunning {
@@ -764,5 +799,29 @@ struct ContentView: View {
         panel.prompt = "Choose"
         panel.message = "Where should the .chd files be saved?"
         present(panel) { c.outputDir = panel.url }
+    }
+}
+
+/// Puts the app's name before the toolbar's buttons: the window's own title is hidden and the toolbar shows it
+/// instead (macOS 15 and later). On macOS 14 the title stays where macOS puts it, with progress under it.
+struct TitleBeforeToolbar: ViewModifier {
+    let subtitle: String
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content.toolbar(removing: .title)
+        } else {
+            content.navigationSubtitle(subtitle)
+        }
+    }
+}
+
+/// A toolbar button drawn in its own glass circle (macOS 26), like the others.
+struct OwnGlass: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) {
+            content.buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.extraLarge).labelStyle(.iconOnly)
+        } else {
+            content
+        }
     }
 }
