@@ -46,7 +46,7 @@ struct ContentView: View {
                 c.add(urls); return true
             } isTargeted: { dropTargeted = $0 }
 
-            patchBox.padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 10)
+            patchBox.padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 10)
 
             Divider()
             options.padding(.horizontal, 14).padding(.vertical, 10)
