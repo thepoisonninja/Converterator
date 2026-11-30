@@ -255,20 +255,13 @@ enum ToolRun {
         }
         defer { watchdog.cancel() }
         let status: Int32 = await withCheckedContinuation { cont in
-            pipe.fileHandleForReading.readabilityHandler = { h in
-                let d = h.availableData
-                if d.isEmpty { h.readabilityHandler = nil } else { buffer.feed(d) }
-            }
-            p.terminationHandler = { proc in
-                pipe.fileHandleForReading.readabilityHandler = nil
-                buffer.feed(pipe.fileHandleForReading.readDataToEndOfFile())
-                buffer.flush()
-                cont.resume(returning: proc.terminationStatus)
-            }
+            let wait = ToolWait(p, pipe: pipe, buffer: buffer)
             do { try p.run(); started(p) } catch {
-                pipe.fileHandleForReading.readabilityHandler = nil
+                wait.abandon()
                 cont.resume(returning: -1)
+                return
             }
+            wait.whenDone { status, _ in cont.resume(returning: status) }
         }
         return state.finish(status)
     }

@@ -1244,6 +1244,26 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
         c.csoFormat = .automatic; c.outputFormat = .chd; c.verify = false
         c.clearAll()
 
+        // MARK: Tools' output
+        section("Reading what tools print")
+        do {
+            // A tool that prints a lot and exits at once: every line must be read before its result is used.
+            let sh = url("/bin/sh"), script = "i=0; while [ $i -lt 3000 ]; do echo \"line $i\"; i=$((i+1)); done; printf 'last, no newline'"
+            var short: [String] = []
+            for _ in 0..<25 {
+                let (status, lines) = await ToolRun.run(sh, ["-c", script], watchdog: false) { _ in }
+                if status != 0 || lines.count != 3001 || lines.last != "last, no newline" { short.append("\(lines.count) lines, status \(status)") }
+            }
+            check(short.isEmpty, "all of a tool's output is read before it's used, every time (25 runs)", short.joined(separator: "; "))
+            var seen: [String] = [], misses = 0
+            for _ in 0..<10 {
+                seen = []
+                _ = await c.run(sh, ["-c", script]) { seen.append($0) }
+                if seen.count != 3001 || seen.last != "last, no newline" { misses += 1 }
+            }
+            check(misses == 0, "…for conversions too (10 runs)", "\(misses) runs short, last \(seen.count) lines")
+        }
+
         // MARK: Open PS2 Loader
         section("Open PS2 Loader covers, and FAT32's 4 GB limit")
         do {

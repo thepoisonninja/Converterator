@@ -145,6 +145,48 @@ enum ISOMode: String, CaseIterable, Identifiable {
 }
 
 /// Splits a byte stream into lines on \n or \r (chdman uses \r for its progress counter).
+/// Waits for a tool to exit and for everything it printed to be read. Its output is read in one place, as it
+/// arrives, to the end; reading what's left when it exits as well could hand over the last lines too late (after
+/// the result was taken), so a tool that finished quickly could seem to have printed less than it did.
+final class ToolWait: @unchecked Sendable {
+    private let exited = DispatchGroup(), ended = DispatchGroup()
+    private let lock = NSLock()
+    private var status: Int32 = -1, reason: Process.TerminationReason = .exit, sawEnd = false
+    private let pipe: Pipe, buffer: LineBuffer
+
+    /// Call before `p.run()`: everything `p` prints to `pipe` goes to `buffer`.
+    init(_ p: Process, pipe: Pipe, buffer: LineBuffer) {
+        self.pipe = pipe; self.buffer = buffer
+        exited.enter(); ended.enter()
+        pipe.fileHandleForReading.readabilityHandler = { [self] h in
+            let d = h.availableData
+            if !d.isEmpty { buffer.feed(d); return }
+            h.readabilityHandler = nil
+            lock.lock(); let first = !sawEnd; sawEnd = true; lock.unlock()
+            if first { ended.leave() }
+        }
+        p.terminationHandler = { [self] proc in
+            lock.lock(); status = proc.terminationStatus; reason = proc.terminationReason; lock.unlock()
+            exited.leave()
+        }
+    }
+
+    /// When `p.run()` failed: stop reading.
+    func abandon() { pipe.fileHandleForReading.readabilityHandler = nil }
+
+    /// Calls `done` once the tool has exited and its output has been read to the end (or 5 seconds after it
+    /// exited, should something it started keep the output open).
+    func whenDone(_ done: @escaping @Sendable (Int32, Process.TerminationReason) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            exited.wait()
+            _ = ended.wait(timeout: .now() + 5)
+            buffer.flush()
+            lock.lock(); let r = (status, reason); lock.unlock()
+            done(r.0, r.1)
+        }
+    }
+}
+
 final class LineBuffer: @unchecked Sendable {
     private var pending = Data()
     private let lock = NSLock()

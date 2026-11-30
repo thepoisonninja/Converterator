@@ -1809,28 +1809,20 @@ final class Converter: ObservableObject {
         p.standardOutput = pipe
         p.standardError = pipe
         let buffer = LineBuffer { line in DispatchQueue.main.async { onLine(line) } }
-        let reader = pipe.fileHandleForReading
 
         return await withCheckedContinuation { (cont: CheckedContinuation<Int32, Never>) in
-            reader.readabilityHandler = { h in
-                let d = h.availableData
-                if d.isEmpty { h.readabilityHandler = nil } else { buffer.feed(d) }
-            }
-            p.terminationHandler = { proc in
-                reader.readabilityHandler = nil
-                buffer.feed(reader.readDataToEndOfFile())
-                buffer.flush()
-                let status = proc.terminationStatus
-                DispatchQueue.main.async { cont.resume(returning: status) }
-            }
+            let wait = ToolWait(p, pipe: pipe, buffer: buffer)
             do {
                 try p.run()
                 currentProcess = p
             } catch {
-                reader.readabilityHandler = nil
+                wait.abandon()
                 onLine("Couldn't launch \(exe.lastPathComponent): \(error.localizedDescription)")
                 cont.resume(returning: -1)
+                return
             }
+            // (Each line went to the main queue as it was read, so they're all handled before this.)
+            wait.whenDone { status, _ in DispatchQueue.main.async { cont.resume(returning: status) } }
         }
     }
 }

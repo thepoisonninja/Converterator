@@ -258,18 +258,13 @@ final class Cleanup: ObservableObject {
         }
         defer { watchdog.cancel() }
         return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-            pipe.fileHandleForReading.readabilityHandler = { h in
-                let d = h.availableData
-                if d.isEmpty { h.readabilityHandler = nil } else { buffer.feed(d) }
-            }
-            p.terminationHandler = { proc in
-                pipe.fileHandleForReading.readabilityHandler = nil
-                cont.resume(returning: proc.terminationReason == .exit && proc.terminationStatus == 0)
-            }
+            let wait = ToolWait(p, pipe: pipe, buffer: buffer)
             do { try p.run() } catch {
-                pipe.fileHandleForReading.readabilityHandler = nil
+                wait.abandon()
                 cont.resume(returning: false)
+                return
             }
+            wait.whenDone { status, reason in cont.resume(returning: reason == .exit && status == 0) }
         }
     }
 }
