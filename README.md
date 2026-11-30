@@ -70,6 +70,7 @@ Or download `Converterator.zip` from the [latest release](https://github.com/the
 IPS, BPS, PPF and xdelta patches are applied to a copy of the game before it's compressed, so the CHD is the patched game and your originals aren't touched.
 - Put the patch next to the game with the same name, drop it with the game, drop it on the **Translations and patches** box, or choose a **patches folder** in Settings to match patches to games automatically (by checksum for BPS and PPF, by name for xdelta and IPS).
 - Patches can stay in their zip. Several patches apply in order, and a CHD you already have can be patched into a new one.
+- **Find Patches on romhacking.net:** right-click a game to open the site's search for it in your browser. A patch you download in the next 20 minutes is offered for that game. (romhacking.net only answers people, not apps, so the search happens in your browser.)
 - The right track is found on multi-track discs. A patch made for a different release is refused instead of making a broken disc.
 - The CHD gets a readable name, such as `Racing Lagoon (Japan).cue` + `racinglagoonenglish.xdelta` → `Racing Lagoon (English).chd`.
 
@@ -101,10 +102,10 @@ IPS, BPS, PPF and xdelta patches are applied to a copy of the game before it's c
 - **Progress while you work elsewhere:** shown in the window's title and the menu bar, with Pause and Stop.
 
 ### Updates, privacy and help
-- **Check for Updates** downloads a newer release, checks it's signed with the same Developer ID and approved by Gatekeeper, then installs it and relaunches. It only checks when you ask.
+- **Updates:** Converterator checks for a newer version when it opens (turn this off in **Settings → Updates**), and when you choose **Check for Updates**. It downloads the release, checks it's signed with the same Developer ID and approved by Gatekeeper, then installs it and relaunches.
 - The app connects to the internet only to:
   - download Redump DATs, once a day at most, which you can turn off
-  - check for updates when you ask
+  - check for updates when it opens (unless turned off) and when you ask
   - download covers when you click Download Artwork, or when **Show covers** is on
 
   Each request asks only for the file it needs; nothing about you or your files is sent.

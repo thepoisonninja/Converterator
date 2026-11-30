@@ -17,6 +17,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             RedumpDB.shared.updateFromWeb()
             WatchFolder.shared.restart()
         }
+        // Check for a newer version (quietly: only says something if there is one), once the window is up.
+        if UpdateChecker.checkAtLaunch {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                MainActor.assumeIsolated { UpdateChecker.shared.check(quietly: true) }
+            }
+        }
     }
 
     /// The Finder service: adds the selected files and folders, and starts converting if that's turned on.

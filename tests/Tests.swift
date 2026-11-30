@@ -1364,6 +1364,41 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             store.fetch = FrontendMedia.download
         }
 
+        // MARK: Find Patches on romhacking.net
+        section("Find Patches on romhacking.net, and checking for updates at launch")
+        do {
+            check(PatchFinder.searchTitle(url("/x/Racing Lagoon (Japan) (Disc 1).cue")) == "Racing Lagoon", "searches by the game's title, without its tags")
+            check(PatchFinder.searchURL(title: "Tengai Makyou: Zero & More", kind: .translations).absoluteString
+                  == "https://www.romhacking.net/?page=translations&title=Tengai%20Makyou:%20Zero%20%26%20More&search=Go",
+                  "the search address for translations", PatchFinder.searchURL(title: "Tengai Makyou: Zero & More", kind: .translations).absoluteString)
+            check(PatchFinder.searchURL(title: "Racing Lagoon", kind: .hacks).absoluteString.contains("page=hacks"), "and for hacks")
+            let dl = W.appendingPathComponent("downloads"); try? fm.createDirectory(at: dl, withIntermediateDirectories: true)
+            try? Data("old".utf8).write(to: dl.appendingPathComponent("old.ips"))
+            let finder = PatchFinder.shared
+            finder.downloads = dl
+            let pf = workspace("patchfinder", from: F, ["cd/game.cue", "cd/game.bin"], into: W)
+            c.clearAll(); c.add([pf.appendingPathComponent("game.cue")])
+            let id = c.jobs[0].id
+            finder.start(for: id, name: "game.cue")
+            check(finder.waitingFor?.id == id && finder.newPatches().isEmpty, "a patch already in Downloads isn't offered")
+            try? Data("x".utf8).write(to: dl.appendingPathComponent("notes.txt"))
+            try? Data("half".utf8).write(to: dl.appendingPathComponent("game english.xdelta.crdownload"))
+            try? Data("PATCH".utf8).write(to: dl.appendingPathComponent("game english.ips"))
+            let first = finder.newPatches()
+            let second = finder.newPatches()
+            check(first.isEmpty && second.map(\.lastPathComponent) == ["game english.ips"],
+                  "a new patch is offered once its download has finished (not a partial download, not other files)",
+                  "\(first.map(\.lastPathComponent)) then \(second.map(\.lastPathComponent))")
+            check(finder.newPatches().isEmpty, "and only once")
+            finder.use(dl.appendingPathComponent("game english.ips"), for: id)
+            check(c.jobs[0].patch?.lastPathComponent == "game english.ips" && finder.waitingFor == nil, "Use This Patch attaches it to the game and stops looking")
+            c.clearAll()
+            check(UpdateChecker.checkAtLaunch, "checking for updates when the app opens is on unless turned off")
+            UpdateChecker.checkAtLaunch = false
+            check(!UpdateChecker.checkAtLaunch, "and can be turned off")
+            UpdateChecker.checkAtLaunch = true
+        }
+
         // MARK: Xbox XISO
         section("Xbox XISO")
         do {

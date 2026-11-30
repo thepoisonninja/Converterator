@@ -14,6 +14,7 @@ struct SettingsView: View {
     @ObservedObject private var watch = WatchFolder.shared
     @AppStorage("menuBarProgress") private var menuBarProgress = true
     @ObservedObject private var covers = CoverStore.shared
+    @AppStorage("checkForUpdatesAtLaunch") private var checkAtLaunch = true
 
     var body: some View {
         Form {
@@ -25,6 +26,11 @@ struct SettingsView: View {
             Section("Covers") {
                 Toggle("Show covers in the list and the Library", isOn: $covers.enabled)
                 Text("Each game's box art, found by its Redump name and downloaded once from libretro's thumbnail collection (the one RetroArch uses). Only the picture's name is sent.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Updates") {
+                Toggle("Check for updates when Converterator opens", isOn: $checkAtLaunch)
+                Text("Asks GitHub for the latest version number when the app opens, and offers to install a newer one. Nothing about you is sent.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("While converting") {

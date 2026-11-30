@@ -45,7 +45,14 @@ final class UpdateChecker: ObservableObject {
         let assets: [Asset]?
     }
 
-    func check() {
+    /// Whether to check when the app opens (on unless turned off in Settings).
+    nonisolated static var checkAtLaunch: Bool {
+        get { UserDefaults.standard.object(forKey: "checkForUpdatesAtLaunch") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "checkForUpdatesAtLaunch") }
+    }
+
+    /// Checks for a newer release. `quietly` (when the app opens) says nothing unless there is one.
+    func check(quietly: Bool = false) {
         guard !isChecking, installStatus == nil else { return }
         isChecking = true
         Task {
@@ -60,6 +67,7 @@ final class UpdateChecker: ObservableObject {
                 let latest = String(release.tag_name.drop(while: { $0 == "v" || $0 == "V" }))
 
                 guard Self.isNewer(latest, than: currentVersion) else {
+                    if quietly { return }
                     show(title: "You're up to date",
                          message: "Converterator \(currentVersion) is the latest version.", buttons: ["OK"])
                     return
@@ -87,6 +95,7 @@ final class UpdateChecker: ObservableObject {
                     }
                 }
             } catch {
+                if quietly { return }
                 show(title: "Couldn't check for updates",
                      message: "GitHub couldn't be reached. Check your internet connection and try again.\n\n(\(error.localizedDescription))",
                      buttons: ["OK"])

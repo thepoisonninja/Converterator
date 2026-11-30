@@ -22,6 +22,7 @@ struct ContentView: View {
     @ObservedObject private var watch = WatchFolder.shared
     @Environment(\.openWindow) private var openWindow
     @ObservedObject private var covers = CoverStore.shared
+    @ObservedObject private var finder = PatchFinder.shared
     @State private var dropTargeted = false
     @State private var patchTargeted = false
     @State private var showLog = false
@@ -40,6 +41,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             if !c.toolsReady { missingToolsBanner }
             if c.restoredCount > 0 && !c.isRunning { restoredBanner }
+            if let w = finder.waitingFor { patchFinderBanner(w.name) }
 
             Group {
                 if c.jobs.isEmpty { dropPrompt } else { jobList }
@@ -413,6 +415,12 @@ struct ContentView: View {
                     // (On a .chd, a patch makes a new, patched CHD instead of extracting it.)
                     Button(job.patch == nil ? "Add Patch…" : "Change Patch…") { pickPatch(for: job) }
                         .disabled(job.state == .working)
+                    Menu("Find Patches on romhacking.net") {
+                        ForEach(PatchFinder.Kind.allCases) { kind in
+                            Button(kind.label) { finder.find(job, kind: kind) }
+                        }
+                    }
+                    .disabled(job.state == .working)
                     if job.patch != nil {
                         Button("Add Another Patch…") { pickPatch(for: job, adding: true) }
                             .disabled(job.state == .working)
@@ -780,6 +788,19 @@ struct ContentView: View {
         } else {
             c.start()
         }
+    }
+
+    /// While Find Patches is watching Downloads for a game's patch.
+    private func patchFinderBanner(_ name: String) -> some View {
+        HStack {
+            Label("Looking in Downloads for a patch for \(name). Download one from romhacking.net in your browser and it's offered here.",
+                  systemImage: "magnifyingglass")
+            Spacer()
+            Button("Stop Looking") { finder.stop() }
+        }
+        .font(.callout)
+        .padding(10)
+        .background(Color.accentColor.opacity(0.10))
     }
 
     /// Shown at launch when files were waiting in the list last time the app closed.
