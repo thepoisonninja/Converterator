@@ -18,10 +18,37 @@ import Glibc
 
 var failures = 0, passes = 0
 func check(_ ok: Bool, _ what: String, _ detail: @autoclosure () -> String = "") {
+    TestWatch.shared.mark(what)
     if ok { passes += 1; print("  ✓ \(what)") }
     else { failures += 1; print("  ✗ \(what)\(detail().isEmpty ? "" : " — \(detail())")") }
 }
-func section(_ name: String) { print("\n\(name)") }
+func section(_ name: String) { TestWatch.shared.mark(name); print("\n\(name)") }
+
+/// If the tests stop moving (something waiting forever), says after which check, with the last lines logged and
+/// what's running, and stops: better than sitting until CI gives up with nothing printed.
+final class TestWatch: @unchecked Sendable {
+    static let shared = TestWatch()
+    private let lock = NSLock()
+    private var last = Date(), what = "starting", log: [String] = []
+    func mark(_ s: String) { lock.lock(); last = Date(); what = s; lock.unlock() }
+    func logLine(_ s: String) { lock.lock(); log.append(s); if log.count > 40 { log.removeFirst(log.count - 40) }; lock.unlock() }
+    func start(limit: TimeInterval) {
+        Thread.detachNewThread { [self] in
+            while true {
+                Thread.sleep(forTimeInterval: 5)
+                lock.lock(); let idle = Date().timeIntervalSince(last), w = what, l = log; lock.unlock()
+                guard idle > limit else { continue }
+                print("\n  ✗ STUCK: nothing happened for \(Int(idle)) seconds after “\(w)”. The last lines logged:")
+                for s in l { print("    \(s)") }
+                print("  Running now:")
+                fflush(stdout)
+                let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/ps"); p.arguments = ["-eo", "pid,ppid,etime,args"]
+                try? p.run(); p.waitUntilExit()
+                exit(1)
+            }
+        }
+    }
+}
 /// Whether the tools a section needs are here. On a Mac they always are (the app bundles them, so a missing one
 /// should fail); on Linux a section needing one that isn't installed is skipped, and the summary says so.
 var skippedSections: [String] = []
@@ -169,6 +196,9 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
         #if canImport(AppKit)
         _ = NSApplication.shared
         #endif
+        setvbuf(stdout, nil, _IOLBF, 0)   // (each line as it's printed, even into a pipe)
+        Hooks.log = { TestWatch.shared.logLine($0) }
+        TestWatch.shared.start(limit: Double(ProcessInfo.processInfo.environment["CONVERTERATOR_TEST_STUCK_SECONDS"] ?? "") ?? 240)
         let args = CommandLine.arguments
         let F = url(args[1]), W = url(args[2])
         let network = args.contains("--network")

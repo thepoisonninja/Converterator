@@ -257,6 +257,11 @@ if ! swiftc -parse-as-library -swift-version 5 Sources/Core/*.swift Sources/CLI/
   grep -E "error" "$W/cli-compile.log"; echo "Compiling the command failed."; exit 1
 fi
 C="$W/converterator"; CL="$W/cli"; mkdir -p "$CL"
+# Where there's a timeout command (Linux), each run gets 5 minutes, so one that hangs fails instead of stalling CI.
+if command -v timeout > /dev/null; then
+  printf '#!/bin/sh\nexec timeout 300 "%s" "$@"\n' "$W/converterator" > "$W/converterator-timed"; chmod +x "$W/converterator-timed"
+  C="$W/converterator-timed"
+fi
 cp "$F/cd/game.cue" "$F/cd/game.bin" "$CL/"; cp "$F/chd/bad.chd" "$CL/"
 export CONVERTERATOR_DATA_DIR="$W/cli-data" CONVERTERATOR_TOOLS_DIRS="$TOOLS_DIRS" XDG_DATA_HOME="$W/xdg" CONVERTERATOR_STALL_SECONDS=6
 ok=0; bad=0
