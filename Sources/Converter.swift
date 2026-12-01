@@ -741,17 +741,45 @@ final class Converter: ObservableObject {
         let alreadyThere = !overwrite && Converter.inputExtensions.contains(src.pathExtension.lowercased())
             && src.pathExtension.lowercased() != "pbp"
             && fm.fileExists(atPath: outDir.appendingPathComponent(outName + (Converter.isNintendoDisc(src) ? ".rvz" : ".chd")).path)
+        var hereNeeds: Double?   // room this Mac needs besides the game, when it's converted (for a network drive)
         if !alreadyThere {
             let need = Converter.spaceNeeded(for: src, patched: patch != nil)
             // A patched game also needs a temporary patched copy of the track it changes.
             let temp = need.temp + (patch == nil ? 0 : need.output)
             if let p = DiskSpace.problem(needs: need.output, at: outDir) { return fail(p) }
             if let p = DiskSpace.problem(needs: temp, at: fm.temporaryDirectory) { return fail(p + " for temporary files") }
+            hereNeeds = temp + (DiskSpace.isNetwork(outDir) ? need.output : 0)
         }
 
+        // A game on a network drive is copied to this Mac and converted here, and its CHD made here and copied
+        // back once it's checked (see NetworkDrives.swift).
+        let here = fm.temporaryDirectory.appendingPathComponent("converterator-here-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: here) }
+        var readFrom = src
+        var stage: URL?
+        if let hereNeeds {
+            switch await copyHere(src, into: here.appendingPathComponent("game", isDirectory: true), extra: hereNeeds, id: id) {
+            case .success(let copy): if let copy { readFrom = copy }
+            case .failure(let e): return fail(e.message)
+            }
+            if cancelRequested { return fail("Cancelled") }
+            if DiskSpace.isNetwork(outDir) {
+                if DiskSpace.problem(needs: hereNeeds, at: fm.temporaryDirectory) == nil {
+                    stage = here.appendingPathComponent("made", isDirectory: true)
+                    try? fm.createDirectory(at: stage!, withIntermediateDirectories: true)
+                } else {
+                    append("  no room on this Mac to make the CHD here first, so it's written straight to \(DiskSpace.volumeName(outDir))")
+                }
+            }
+        }
+        // (Copying it here counts as the first 15% of the job.)
+        let lead = readFrom == src ? 0.0 : 0.15
+        func at(_ f: Double) -> Double { lead + (1 - lead) * f }
+        if lead > 0 { update(id) { $0.fraction = lead } }
+
         // The games to compress: the file itself, or every disc image inside a .zip/.7z.
-        var games = [src]
-        var span = (start: 0.0, end: 1.0)
+        var games = [readFrom]
+        var span = (start: lead, end: 1.0)
         let unpacked = fm.temporaryDirectory.appendingPathComponent("converterator-\(UUID().uuidString)", isDirectory: true)
         let isCHDSource = ["chd", "rvz"].contains(src.pathExtension.lowercased())   // only reaches here with a patch
         defer { if isArchive || isCHDSource { try? fm.removeItem(at: unpacked) } }
@@ -760,26 +788,26 @@ final class Converter: ObservableObject {
             if src.pathExtension.lowercased() == "rvz" {
                 let iso = unpacked.appendingPathComponent(src.deletingPathExtension().lastPathComponent + ".iso")
                 try? fm.createDirectory(at: unpacked, withIntermediateDirectories: true)
-                if let err = await dolphinConvert(src, to: iso, rvz: false) { return fail(err) }
+                if let err = await dolphinConvert(readFrom, to: iso, rvz: false) { return fail(err) }
                 games = [iso]
             } else {
-                switch await Converter.unpackCHD(src, into: unpacked, chdman: chdman!) {
+                switch await Converter.unpackCHD(readFrom, into: unpacked, chdman: chdman!) {
                 case .success(let disc): games = [disc]
                 case .failure(let e): return fail(e.message)
                 }
             }
             if cancelRequested { return fail("Cancelled") }
-            span = (0.25, 1.0)   // unpacking counts as the first quarter
-            update(id) { $0.fraction = 0.25 }
+            span = (at(0.25), 1.0)   // unpacking counts as the first quarter
+            update(id) { $0.fraction = at(0.25) }
         } else if isArchive {
             update(id) { $0.detail = "Unpacking \(src.pathExtension.lowercased())…" }
-            if let err = await unpackArchive(src, to: unpacked) { return fail(err) }
+            if let err = await unpackArchive(readFrom, to: unpacked) { return fail(err) }
             if cancelRequested { return fail("Cancelled") }
             games = Converter.gamesInFolder(unpacked)
             guard !games.isEmpty else { return fail("No .pbp, .cue, .gdi or .iso inside the archive") }
             append("  found \(games.map(\.lastPathComponent).joined(separator: ", "))")
-            span = (0.1, 1.0)   // unpacking counts as the first 10%
-            update(id) { $0.fraction = 0.1 }
+            span = (at(0.1), 1.0)   // unpacking counts as the first 10%
+            update(id) { $0.fraction = at(0.1) }
         }
 
         // (The files each game is read from, for its .sbi or CloneCD .sub, before ECM or CloneCD/Alcohol rewriting.)
@@ -829,7 +857,7 @@ final class Converter: ObservableObject {
         for (i, game) in games.enumerated() {
             let w = (span.end - span.start) / Double(games.count)
             let start = span.start + w * Double(i)
-            guard let r = await compressGame(game, original: originals[i], id: id, outDir: outDir, span: (start, start + w), patch: patch,
+            guard let r = await compressGame(game, original: originals[i], id: id, outDir: outDir, stage: stage, span: (start, start + w), patch: patch,
                                              patchMember: job.patchMember, patchFromFolder: job.patchFromFolder,
                                              morePatches: job.morePatches,
                                              fail: { fail(games.count > 1 ? "\(game.lastPathComponent): \($0)" : $0) })
@@ -907,7 +935,7 @@ final class Converter: ObservableObject {
 
     /// Compresses one game (.pbp, .cue, .gdi or .iso) to one CHD per disc, plus an .m3u for
     /// multi-disc games. Progress goes into `span` of the job's 0…1. Returns nil after calling `fail`.
-    private func compressGame(_ src: URL, original: URL? = nil, id: UUID, outDir: URL, span: (Double, Double), patch: URL? = nil,
+    private func compressGame(_ src: URL, original: URL? = nil, id: UUID, outDir: URL, stage: URL? = nil, span: (Double, Double), patch: URL? = nil,
                               patchMember: String? = nil, patchFromFolder: Bool = false, morePatches: [URL] = [],
                               fail: (String) -> Void) async -> GameResult? {
         let fm = FileManager.default
@@ -1076,8 +1104,11 @@ final class Converter: ObservableObject {
                 : applied != nil ? "\(chdBase) (Disc \(n + 1))" : original.deletingPathExtension().lastPathComponent
             let nintendo = Converter.isNintendoDisc(cue)   // GameCube / Wii → RVZ instead of CHD
             let out = outDir.appendingPathComponent(name + (nintendo ? ".rvz" : ".chd"))
+            // (Made on this Mac first, for a network drive, and copied there once it's checked.)
+            let work = stage?.appendingPathComponent(out.lastPathComponent) ?? out
             let disc = cues.count == 1 ? "" : " disc \(n + 1) of \(cues.count)"
             var wroteThisDisc = false
+            var check = out   // the file to verify: the one just made, or the one already there
 
             if fm.fileExists(atPath: out.path) && !overwrite {
                 append("  \(out.lastPathComponent) already exists — skipped (turn on Overwrite to replace)")
@@ -1087,15 +1118,16 @@ final class Converter: ObservableObject {
             } else if nintendo {
                 update(id) { $0.detail = "Compressing \(Converter.nintendoSystem(cue)) disc to RVZ…"; $0.progress = nil }
                 append("  \(Converter.nintendoSystem(cue)) disc: making an RVZ with dolphin-tool")
-                if let err = await dolphinConvert(cue, to: out, rvz: true) { fail(err); return nil }
+                if let err = await dolphinConvert(cue, to: work, rvz: true) { fail(err); return nil }
                 result.made.append(out)
                 result.bytesIn += totalSize([original])
-                result.bytesOut += totalSize([out])
+                result.bytesOut += totalSize([work])
                 wroteThisDisc = true
+                check = work
                 update(id) { $0.fraction = jobFraction(disc: n, discProgress: 1 - verifyShare) }
             } else {
                 // .iso: CD or DVD. Everything else (.cue, .gdi, and PBP extractions) is a CD.
-                var args = ["createcd", "-i", cue.path, "-o", out.path]
+                var args = ["createcd", "-i", cue.path, "-o", work.path]
                 if cue.pathExtension.lowercased() == "iso" {
                     let dvd: Bool
                     switch isoMode {
@@ -1108,48 +1140,53 @@ final class Converter: ObservableObject {
                     }
                     // One 2048-byte sector per hunk. chdman 0.263+ defaults to 4096, which PPSSPP warns
                     // about; 2048 is what PPSSPP's and PCSX2's guides recommend.
-                    if dvd { args = ["createdvd", "-hs", "2048", "-i", cue.path, "-o", out.path] }
+                    if dvd { args = ["createdvd", "-hs", "2048", "-i", cue.path, "-o", work.path] }
                 }
                 if overwrite { args.append("-f") }
                 let s2 = await runChdman(args, id: id, label: "Compressing\(disc) to CHD") {
                     jobFraction(disc: n, discProgress: $0 * (1 - verifyShare))
                 }
                 if s2 != 0 || cancelRequested {
-                    try? fm.removeItem(at: out)
+                    try? fm.removeItem(at: work)
                     fail(cancelRequested ? "Cancelled" : Converter.chdmanFailure(s2)); return nil
                 }
                 result.made.append(out)
                 // A PBP's size is shared between its discs; a CUE/GDI/ISO counts its own track files.
                 result.bytesIn += isPBP ? totalSize([src]) / discCount : totalSize(Converter.sourceFiles(for: original))
-                result.bytesOut += totalSize([out])
+                result.bytesOut += totalSize([work])
                 wroteThisDisc = true
-                // The CHD holds exactly what was checked, so remember its Redump result for later.
-                // (Not for a patched game: its CHD differs from the dump that was checked.)
-                if let redump, cues.count == 1, applied == nil { RedumpCache.store(out, redump) }
+                check = work
             }
 
             // Optional: check the CHD's checksums, including CHDs that already existed.
             if verify && nintendo {
                 update(id) { $0.detail = "Verifying\(disc)…"; $0.progress = nil }
-                if let err = await dolphinVerify(out) {
-                    if wroteThisDisc { try? fm.removeItem(at: out) }
+                if let err = await dolphinVerify(check) {
+                    if wroteThisDisc { try? fm.removeItem(at: check) }
                     fail(err); return nil
                 }
                 append("  verified \(out.lastPathComponent)")
             } else if verify {
-                let s3 = await runChdman(["verify", "-i", out.path], id: id, label: "Verifying\(disc)") {
+                let s3 = await runChdman(["verify", "-i", check.path], id: id, label: "Verifying\(disc)") {
                     jobFraction(disc: n, discProgress: 1 - verifyShare + $0 * verifyShare)
                 }
                 if cancelRequested { fail("Cancelled"); return nil }
                 if s3 != 0 {
                     // Delete a CHD we just wrote; leave one that was already there for the user to look at.
-                    if wroteThisDisc { try? fm.removeItem(at: out) }
+                    if wroteThisDisc { try? fm.removeItem(at: check) }
                     let why = s3 == Converter.stalledStatus ? "chdman stopped responding" : "see log"
                     fail("\(out.lastPathComponent) failed verification\(wroteThisDisc ? " and was deleted" : "") — \(why)")
                     return nil
                 }
                 append("  verified \(out.lastPathComponent)")
             }
+            if wroteThisDisc && work != out {
+                if let err = await putInPlace(work, at: out, id: id) { fail(err); return nil }
+                append("  copied \(out.lastPathComponent) to \(DiskSpace.volumeName(out))")
+            }
+            // The CHD holds exactly what was checked, so remember its Redump result for later.
+            // (Not for a patched game: its CHD differs from the dump that was checked.)
+            if wroteThisDisc, !nintendo, let redump, cues.count == 1, applied == nil { RedumpCache.store(out, redump) }
         }
 
         if let redump { result.redump = [redump] }
@@ -1167,7 +1204,7 @@ final class Converter: ObservableObject {
             } else if let found = Converter.libCrypt(for: src, original: original, redumpGame: game, system: system, known: LibCrypt.known()) {
                 try? fm.removeItem(at: dest)
                 do {
-                    try found.data.write(to: dest)
+                    try found.data.write(to: dest, options: .atomic)
                     result.extras.append(dest)
                     switch found.from {
                     case .own: append("  kept its LibCrypt data as \(dest.lastPathComponent)")

@@ -10,6 +10,8 @@ import UniformTypeIdentifiers
 final class DiscReader {
     enum Kind { case plain, cso, zso }
     let kind: Kind
+    /// The disc's size in bytes (an ISO's own size, or what a CSO/ZSO unpacks to).
+    private(set) var size: UInt64 = 0
     private let h: FileHandle
     private var blockSize = 2048, shift: UInt64 = 0
     private var index: [UInt32] = []
@@ -21,10 +23,12 @@ final class DiscReader {
         let head = [UInt8]((try? h.read(upToCount: 24)) ?? Data())
         guard head.count == 24, [Array("CISO".utf8), Array("ZISO".utf8)].contains(Array(head[0..<4])) else {
             kind = .plain
+            size = (try? h.seekToEnd()) ?? 0
             return
         }
         kind = head[0] == 0x43 ? .cso : .zso
         let total = DiscImages.le64(head, 8)
+        size = UInt64(total)
         blockSize = DiscImages.le32(head, 16)
         shift = UInt64(head[21])
         guard head[20] <= 1, blockSize >= 2048, blockSize <= 1 << 20, total > 0 else { try? h.close(); return nil }   // (CSO v2 isn't read)
@@ -157,23 +161,27 @@ enum OPL {
         return CGImageDestinationFinalize(dest) ? out as Data : nil
     }
 
-    /// Gives each game on an OPL drive its cover in ART (`<ID>_COV.jpg`), keeping covers already there.
+    /// Gives each game on an OPL drive its cover in ART (`<ID>_COV.jpg`), keeping covers already there: the ISOs
+    /// and ZSOs in DVD and CD, and the games split into pieces (listed in ul.cfg).
     nonisolated static func add(folder: URL, fetch: FrontendMedia.Fetch = FrontendMedia.download,
                                 progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in },
                                 cancelled: @escaping @Sendable () -> Bool = { false }) async -> FrontendMedia.Outcome {
         var out = FrontendMedia.Outcome()
         let root = root(for: folder), art = artFolder(root)
-        let games = games(in: root)
-        out.games = games.count
+        // Each game: what to call it, the title to look its cover up by, and its disc (or, when split, its ID).
+        let items: [(label: String, title: String, disc: URL?, id: String?)] =
+            games(in: root).map { ($0.lastPathComponent, title($0), $0, nil) }
+            + splitGames(in: root).map { ($0.name, $0.name, nil, $0.id) }
+        out.games = items.count
         guard let ps2 = Systems.byID("ps2") else { return out }
         var done = Set<String>()
-        for (n, game) in games.enumerated() {
+        for (n, item) in items.enumerated() {
             if cancelled() { out.cancelled = true; break }
-            progress(n, games.count)
-            guard let id = gameID(game) else { out.noID.append(game.lastPathComponent); continue }
+            progress(n, items.count)
+            guard let id = item.id ?? item.disc.flatMap(gameID) else { out.noID.append(item.label); continue }
             if hasCover(id, in: art) || done.contains(id) { out.alreadyHad += 1; continue }
-            guard let png = await FrontendMedia.cover(system: ps2, lookup: title(game), fetch: fetch),
-                  let jpeg = coverJPEG(png) else { out.notFound.append(game.lastPathComponent); continue }
+            guard let png = await FrontendMedia.cover(system: ps2, lookup: item.title, fetch: fetch),
+                  let jpeg = coverJPEG(png) else { out.notFound.append(item.label); continue }
             do {
                 try FileManager.default.createDirectory(at: art, withIntermediateDirectories: true)
                 try jpeg.write(to: art.appendingPathComponent("\(id)_COV.jpg"), options: .atomic)
@@ -181,8 +189,162 @@ enum OPL {
                 done.insert(id)
             } catch { out.errors.append("Couldn't save \(id)_COV.jpg: \(error.localizedDescription)") }
         }
-        progress(games.count, games.count)
+        progress(items.count, items.count)
         return out
+    }
+}
+
+// MARK: - Split games (OPL's "ul" format)
+
+/// FAT32 can't hold a file of 4 GiB, so OPL also reads a game cut into 1 GiB pieces at the drive's top level:
+/// `ul.<checksum of its name>.<ID>.00`, `.01`…, each game listed in `ul.cfg` (64 bytes per game). It's the format
+/// USBExtreme and USBUtil made, and OPL still reads it from USB drives and network shares (see OPL's
+/// src/supportbase.c and include/supportbase.h).
+extension OPL {
+    nonisolated static let pieceSize: UInt64 = 1 << 30   // (OPL's network driver expects exactly this: 0x80000 sectors)
+    nonisolated static let dvdMedia: UInt8 = 0x14, cdMedia: UInt8 = 0x12
+
+    struct SplitGame: Equatable, Sendable { var name: String; var id: String; var parts: Int; var media: UInt8 }
+
+    /// OPL's checksum of a game's name, as in its piece file names (USBA_crc32 in OPL's src/system.c: a table built
+    /// back to front, run over the name and the 0 after it).
+    nonisolated static func ulCRC(_ name: String) -> UInt32 {
+        var table = [UInt32](repeating: 0, count: 256), crc: UInt32 = 0
+        for t in 0..<256 {
+            crc = UInt32(t) << 24
+            for _ in 0..<8 { crc = crc & 0x8000_0000 != 0 ? crc << 1 : (crc << 1) ^ 0x04C1_1DB7 }
+            table[255 - t] = crc
+        }
+        for b in Array(name.utf8.prefix(32)) + [0] { crc = table[Int(b ^ UInt8(crc >> 24))] ^ (crc << 8) }
+        return crc
+    }
+
+    /// "ul.C45A5E1D.SCUS_973.28.00"
+    nonisolated static func pieceName(name: String, id: String, part: Int) -> String {
+        String(format: "ul.%08X.%@.%02x", ulCRC(name), id, part)
+    }
+
+    /// A name for `ul.cfg`: plain ASCII (OPL can't take others in its checksum), at most 32 characters, losing
+    /// the region and other brackets first when it's too long.
+    nonisolated static func splitName(_ title: String, id: String) -> String {
+        var s = title.applyingTransform(.toLatin, reverse: false) ?? title
+        s = s.applyingTransform(.stripDiacritics, reverse: false) ?? s
+        s = String(String.UnicodeScalarView(s.unicodeScalars.filter { $0.value >= 0x20 && $0.value < 0x7F }))
+        s = s.components(separatedBy: .whitespaces).filter { !$0.isEmpty }.joined(separator: " ")
+        while s.count > 32, let r = s.range(of: #"\s*[(\[][^()\[\]]*[)\]]\s*$"#, options: .regularExpression) {
+            s.removeSubrange(r)
+        }
+        s = String(s.prefix(32)).trimmingCharacters(in: .whitespaces)
+        return s.isEmpty ? id : s
+    }
+
+    nonisolated static func ulConfig(_ root: URL) -> URL {
+        let existing = ((try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [])
+            .first { $0.lastPathComponent.lowercased() == "ul.cfg" }
+        return existing ?? root.appendingPathComponent("ul.cfg")
+    }
+
+    /// The 64-byte records of `ul.cfg`, as they are.
+    nonisolated static func ulRecords(_ root: URL) -> [Data] {
+        guard let d = try? Data(contentsOf: ulConfig(root)) else { return [] }
+        return stride(from: 0, to: d.count - 63, by: 64).map { d.subdata(in: $0..<($0 + 64)) }
+    }
+
+    nonisolated static func splitGame(record r: Data) -> SplitGame {
+        let b = [UInt8](r)
+        func text(_ range: Range<Int>) -> String { String(decoding: b[range].prefix { $0 != 0 }, as: UTF8.self) }
+        return SplitGame(name: text(0..<32), id: text(35..<47), parts: Int(b[47]), media: b[48])
+    }
+
+    nonisolated static func record(_ g: SplitGame) -> Data {
+        var b = [UInt8](repeating: 0, count: 64)
+        for (i, c) in g.name.utf8.prefix(32).enumerated() { b[i] = c }
+        for (i, c) in "ul.".utf8.enumerated() { b[32 + i] = c }
+        for (i, c) in g.id.utf8.prefix(12).enumerated() { b[35 + i] = c }
+        b[47] = UInt8(g.parts); b[48] = g.media; b[53] = 0x08   // (0x08: "always", in every ul.cfg)
+        return Data(b)
+    }
+
+    /// The split games listed on a drive.
+    nonisolated static func splitGames(in root: URL) -> [SplitGame] {
+        ulRecords(root).map(splitGame(record:)).filter { !$0.id.isEmpty && $0.parts > 0 }
+    }
+
+    /// The files a split game's pieces are in.
+    nonisolated static func pieces(of g: SplitGame, in root: URL) -> [URL] {
+        (0..<g.parts).map { root.appendingPathComponent(pieceName(name: g.name, id: g.id, part: $0)) }
+    }
+
+    /// Whether the drive already has this game split, whole, at this size.
+    nonisolated static func hasSplit(id: String, size: UInt64, in root: URL) -> Bool {
+        splitGames(in: root).contains { g in
+            g.id == id && pieces(of: g, in: root).reduce(UInt64(0)) { $0 + DiscImages.fileSize($1) } == size
+        }
+    }
+
+    /// Whether a folder is on an OPL drive: its DVD or CD folder, or the top folder with those (or a ul.cfg) in it.
+    nonisolated static func isDrive(_ folder: URL) -> Bool {
+        if ["DVD", "CD"].contains(folder.lastPathComponent.uppercased()) { return true }
+        let names = Set(((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).map { $0.uppercased() })
+        return !names.isDisjoint(with: ["DVD", "CD", "UL.CFG"])
+    }
+
+    struct SplitFailure: Error { let message: String }
+
+    /// Writes a PS2 game (an ISO, or a ZSO unpacked on the way) to an OPL drive in 1 GiB pieces and lists it in
+    /// `ul.cfg`, replacing an earlier copy of the same disc. The pieces are written under temporary names and
+    /// `ul.cfg` changed last, so a drive unplugged halfway never lists half a game.
+    @discardableResult
+    nonisolated static func writeSplit(_ file: URL, to root: URL, id: String, name: String? = nil, pieceSize: UInt64 = pieceSize,
+                                       progress: (Double) -> Void = { _ in }, cancelled: () -> Bool = { false }) throws -> SplitGame {
+        let fm = FileManager.default
+        guard let reader = DiscReader(file), reader.size > 0 else { throw SplitFailure(message: "Couldn't read \(file.lastPathComponent)") }
+        let size = reader.size
+        let parts = Int((size + pieceSize - 1) / pieceSize)
+        guard parts <= 255 else { throw SplitFailure(message: "\(file.lastPathComponent) is too big for OPL's split format") }
+        let game = SplitGame(name: splitName(name ?? title(file), id: id), id: id, parts: parts,
+                             media: size > 900_000_000 ? dvdMedia : cdMedia)
+        let finals = pieces(of: game, in: root)
+        let partials = finals.map { root.appendingPathComponent(".converterator-partial-" + $0.lastPathComponent) }
+        var done = false
+        defer { if !done { for p in partials { try? fm.removeItem(at: p) } } }
+
+        let chunk = 8 << 20
+        var written: UInt64 = 0
+        for (n, partial) in partials.enumerated() {
+            try? fm.removeItem(at: partial)
+            guard fm.createFile(atPath: partial.path, contents: nil), let out = try? FileHandle(forWritingTo: partial) else {
+                throw SplitFailure(message: "Couldn't create \(finals[n].lastPathComponent) on the drive")
+            }
+            defer { try? out.close() }
+            let end = min(size, UInt64(n + 1) * pieceSize)
+            while written < end {
+                if cancelled() { throw SplitFailure(message: "Cancelled") }
+                let bytes = reader.read(written, Int(min(UInt64(chunk), end - written)))
+                guard !bytes.isEmpty else { throw SplitFailure(message: "Couldn't read \(file.lastPathComponent) past \(formatBytes(Double(written)))") }
+                try out.write(contentsOf: bytes)
+                written += UInt64(bytes.count)
+                progress(Double(written) / Double(size))
+            }
+            try out.synchronize()
+        }
+
+        // An earlier copy of this disc goes (its pieces may be named after another name).
+        let records = ulRecords(root)
+        for r in records { let g = splitGame(record: r); if g.id == id { for p in pieces(of: g, in: root) { try? fm.removeItem(at: p) } } }
+        for (partial, final) in zip(partials, finals) {
+            try? fm.removeItem(at: final)
+            try fm.moveItem(at: partial, to: final)
+        }
+        var cfg = Data()
+        for r in records where splitGame(record: r).id != id { cfg.append(r) }
+        cfg.append(record(game))
+        let config = ulConfig(root), tmp = root.appendingPathComponent(".converterator-partial-ul.cfg")
+        try cfg.write(to: tmp)
+        try? fm.removeItem(at: config)
+        try fm.moveItem(at: tmp, to: config)
+        done = true
+        return game
     }
 }
 
@@ -208,7 +370,7 @@ extension DiskSpace {
         guard size >= fatLimit else { return nil }
         let opl = ["iso", "zso"].contains(file.pathExtension.lowercased())
         return "\(file.lastPathComponent) is \(formatBytes(size)), and \(place) is formatted FAT32, which can't hold a file over 4.29 GB. "
-            + (opl ? "Reformat it as exFAT (newer versions of Open PS2 Loader read exFAT drives), or use the PS2's hard drive or a network share."
+            + (opl ? "For a PS2 game, choose the DVD folder of your Open PS2 Loader drive in Copy to:, and it's split into the 1 GB pieces OPL reads. Or reformat the drive as exFAT (newer versions of Open PS2 Loader read exFAT drives)."
                    : "Reformat it as exFAT if your device reads that.")
     }
 }

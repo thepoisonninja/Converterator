@@ -151,7 +151,7 @@ extension Converter {
         if verified { summary += " · verified" }
         if fmt == "zso", outSize >= DiskSpace.fatLimit {
             summary += " · over 4.29 GB, too big for a FAT32 drive"
-            append("  note: \(out.lastPathComponent) is \(formatBytes(outSize)). A FAT32 USB drive can't hold a file over 4.29 GB: use an exFAT drive (newer versions of Open PS2 Loader read exFAT), the PS2's hard drive, or a network share.")
+            append("  note: \(out.lastPathComponent) is \(formatBytes(outSize)). A FAT32 USB drive can't hold a file over 4.29 GB. Copying it to the DVD folder of an Open PS2 Loader drive (Copy to:) splits it into the 1 GB pieces OPL reads, unpacked from the ZSO. Or use an exFAT drive (newer versions of Open PS2 Loader read exFAT), the PS2's hard drive, or a network share.")
         }
         await finish(summary, outSize: outSize)
     }

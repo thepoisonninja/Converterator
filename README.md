@@ -59,7 +59,10 @@ Or download `Converterator.zip` from the [latest release](https://github.com/the
 - **Batches** of any size, with progress for each file and the whole batch, time left, the Dock icon's percentage, and a summary and notification at the end. The Mac won't idle-sleep while converting.
 - **Verify** each CHD with `chdman verify` (or each CSO/ZSO/XISO against its original). A CHD that fails is deleted and the originals are kept.
 - **Multi-disc games** get an `.m3u` playlist so emulators can swap discs.
-- **Save to** the original's folder or one you choose, **sort into a folder per system** (`PlayStation/` or ES-DE style `psx/`), and **copy finished games** to an SD card or other device. A game over 4.29 GB isn't copied to a FAT32 card or drive, which can't hold it; the log says why.
+- **Save to** the original's folder or one you choose, **sort into a folder per system** (`PlayStation/` or ES-DE style `psx/`), and **copy finished games** to an SD card or other device. FAT32 cards and drives can't hold a file over 4.29 GB:
+  - A PS2 game that big, going to an Open PS2 Loader drive's `DVD` folder, is split into the 1 GB pieces OPL reads (`ul.<checksum>.<ID>.00`, `.01`… at the drive's top level, listed in `ul.cfg`). A ZSO is unpacked on the way, since OPL can't read a split ZSO.
+  - Anything else that big isn't copied, and the log says why.
+- **Network drives:** a game on a NAS or shared folder is copied to this Mac and converted and checked here. Its CHD is copied back under a temporary name, then renamed. The game is read across the network once instead of three times (Redump check, compressing, verifying), and a dropped connection can't leave half a CHD that looks finished. The same goes for a **Save to** folder on a network drive. If this Mac hasn't the room, the game is converted where it is, as before.
 - **Existing CHDs are skipped**, so re-adding a folder only converts what's new.
 - **Move source files to Trash** after a successful conversion (off by default, and off again each time the app starts).
 - **LibCrypt `.sbi` files:** about 230 PAL PlayStation discs have copy protection that a CHD can't hold, so emulators need a `.sbi` file next to the CHD. A game's own `.sbi` travels with it. Without one, Converterator adds Redump's (downloaded with the PlayStation DAT), or makes one from a CloneCD `.sub`.
@@ -91,7 +94,7 @@ IPS, BPS, PPF and xdelta patches are applied to a copy of the game before it's c
 - **Check Against Redump:** checks CHDs and RVZs you already have, remembers the results, and can rename matches to their Redump names.
 - **Check for Damage:** reads CHDs and GameCube/Wii discs all the way through to find damage from a failing drive or a bad copy.
 - **Clean Up Originals:** lists disc images that already have their CHD and moves them to the Trash, verifying each CHD first.
-- **Download Artwork:** downloads each game's cover from libretro's thumbnail collection, for ES-DE (into `downloaded_media`, including on an EmuDeck card), Batocera and RetroBat (an `images` folder and `gamelist.xml` in each system folder), or Open PS2 Loader (its `ART` folder, named by each disc's ID, like `SLUS_200.62_COV.jpg`, read from inside each ISO or ZSO). It keeps covers and entries you already have.
+- **Download Artwork:** downloads each game's cover from libretro's thumbnail collection, for ES-DE (into `downloaded_media`, including on an EmuDeck card), Batocera and RetroBat (an `images` folder and `gamelist.xml` in each system folder), or Open PS2 Loader (its `ART` folder, named by each disc's ID, like `SLUS_200.62_COV.jpg`, read from inside each ISO or ZSO, or from `ul.cfg` for split games). It keeps covers and entries you already have.
 
 ### Working with other apps
 - **RetroArch playlists:** converted games can be added to their system's playlist automatically, with the `.m3u` standing in for a multi-disc game.
@@ -136,7 +139,7 @@ cd Converterator
 
 `build.sh` downloads the bundled tools into `vendor/` (each checked against its SHA-256), compiles the app for Apple Silicon and Intel, merges them with `lipo`, and signs the result ad-hoc as `Converterator.app`.
 
-**Tests:** `./tests/test.sh` builds small sample discs and checks conversion (including CloneCD, Alcohol, DiscJuggler and cdrdao images), extraction, patches, Redump matching, LibCrypt files, the Library tools, XISO, artwork (including Open PS2 Loader's), covers, device profiles, the Shortcuts actions and the updater's checks. It takes about a minute, and `--network` adds real redump.org (a DAT and the LibCrypt files) and libretro downloads. It runs on every push, on an Apple Silicon and an Intel Mac.
+**Tests:** `./tests/test.sh` builds small sample discs and checks conversion (including CloneCD, Alcohol, DiscJuggler and cdrdao images), extraction, patches, Redump matching, LibCrypt files, the Library tools, XISO, artwork (including Open PS2 Loader's), OPL's split format (its file-name checksum checked against OPL's own C code), network drives, covers, device profiles, the Shortcuts actions and the updater's checks. It takes about a minute, and `--network` adds real redump.org (a DAT and the LibCrypt files) and libretro downloads. It runs on every push, on an Apple Silicon and an Intel Mac.
 
 **Releasing:** `./release.sh 1.2.3 notes.md` runs the tests, then builds and notarizes, publishes the GitHub release, checks the download, and updates the Homebrew cask. `--dry-run` only runs the checks. It needs a Developer ID Application certificate and a saved notarization login:
 
@@ -150,7 +153,7 @@ xcrun notarytool store-credentials converterator-notary --apple-id YOUR_APPLE_ID
 
 | Path | Purpose |
 |---|---|
-| `Sources/` | The app, one file per area: `Converter.swift` (the queue and conversion), `Redump.swift`, `Patcher.swift`, `LibraryReport.swift`, `LibraryWindow.swift`, `CHDCheck.swift`, `DamageCheck.swift`, `Cleanup.swift`, `Frontends.swift`, `ArtworkView.swift` and `Covers.swift` (artwork and covers), `DiscImages.swift` (CloneCD, Alcohol, DiscJuggler), `LibCrypt.swift`, `OPL.swift` (Open PS2 Loader covers, reading CSO/ZSO, FAT32), `Profiles.swift` (device profiles and the running total), `Xbox.swift` (XISO), `CSO.swift`, `PBP.swift`, `ECM.swift`, `Nintendo.swift`, `Systems.swift`, `RetroArch.swift`, `Shortcuts.swift`, `Updates.swift`, and the windows and menus. |
+| `Sources/` | The app, one file per area: `Converter.swift` (the queue and conversion), `Redump.swift`, `Patcher.swift`, `LibraryReport.swift`, `LibraryWindow.swift`, `CHDCheck.swift`, `DamageCheck.swift`, `Cleanup.swift`, `Frontends.swift`, `ArtworkView.swift` and `Covers.swift` (artwork and covers), `DiscImages.swift` (CloneCD, Alcohol, DiscJuggler), `LibCrypt.swift`, `OPL.swift` (Open PS2 Loader covers and split games, reading CSO/ZSO, FAT32), `NetworkDrives.swift`, `Profiles.swift` (device profiles and the running total), `Xbox.swift` (XISO), `CSO.swift`, `PBP.swift`, `ECM.swift`, `Nintendo.swift`, `Systems.swift`, `RetroArch.swift`, `Shortcuts.swift`, `Updates.swift`, and the windows and menus. |
 | `tests/` | `test.sh`, `Tests.swift`, and scripts that make ECM, RAR and PS1 test discs. |
 | `build.sh`, `release.sh`, `notarize.sh` | Build, release, and Developer ID signing and notarization. |
 | `.github/workflows/` | The tests, and the builds of the bundled chdman, dolphin-tool and maxcso. |
@@ -169,7 +172,7 @@ Converterator's own code is under the [MIT License](LICENSE). It runs these tool
 | [xdelta](https://github.com/jmacd/xdelta) by Joshua MacDonald | xdelta patches | Apache-2.0 |
 | [7-Zip](https://www.7-zip.org) by Igor Pavlov | `.7z` and `.rar` | LGPL, with the unRAR restriction |
 
-Converterator reads ECM (Neill Corlett's format), the Xbox's file system (XDVDFS), CloneCD, Alcohol and DiscJuggler images, CSO/ZSO images and CloneCD subchannel data (for LibCrypt) with its own code. It follows the layouts documented in [psx-spx](https://problemkaputt.de/psx-spx.htm).
+Converterator reads ECM (Neill Corlett's format), the Xbox's file system (XDVDFS), CloneCD, Alcohol and DiscJuggler images, CSO/ZSO images and CloneCD subchannel data (for LibCrypt) with its own code, and writes Open PS2 Loader's split games the same way. It follows the layouts documented in [psx-spx](https://problemkaputt.de/psx-spx.htm), and for split games the format in [Open PS2 Loader's source](https://github.com/ps2homebrew/Open-PS2-Loader) (`ul.cfg` and the checksum in piece names).
 
 ### How the bundled tools are built
 

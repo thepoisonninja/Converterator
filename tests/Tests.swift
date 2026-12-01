@@ -1323,8 +1323,102 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
                   "a game over 4.29 GB isn't copied to a FAT32 card, and the log says why", bigNote ?? "nil")
             _ = await c.copyToDevice([small], id: nil)
             check(exists(card.appendingPathComponent("Small Game.zso")), "a smaller one is")
+
+            // OPL's split format ("ul"): 1 GiB pieces at the drive's top level, listed in ul.cfg
+            check(OPL.ulCRC("Gran Turismo 4") == 0xC45A5E1D && OPL.ulCRC("God of War II") == 0xBA7BEEF8
+                  && OPL.ulCRC("Final Fantasy XII (USA) abcdefgh") == 0x97774C19,
+                  "a split game's checksum is OPL's (values from its own C code, up to 32 characters)",
+                  String(format: "%08X", OPL.ulCRC("Gran Turismo 4")))
+            check(OPL.pieceName(name: "Gran Turismo 4", id: "SCUS_973.28", part: 10) == "ul.C45A5E1D.SCUS_973.28.0a",
+                  "pieces are named as OPL looks for them")
+            check(OPL.splitName("Pokémon Café", id: "X") == "Pokemon Cafe", "names in ul.cfg are plain ASCII")
+            check(OPL.splitName("Metal Gear Solid 3 - Snake Eater (USA) (Rev 1)", id: "X") == "Metal Gear Solid 3 - Snake Eater",
+                  "…and up to 32 characters, losing brackets first", OPL.splitName("Metal Gear Solid 3 - Snake Eater (USA) (Rev 1)", id: "X"))
+            let splitDrive = W.appendingPathComponent("opl-split")
+            try? fm.createDirectory(at: splitDrive, withIntermediateDirectories: true)
+            let piece = 100_000
+            let first = try? OPL.writeSplit(zso, to: splitDrive, id: "SLUS_123.45", name: "Ps2 Game (USA)", pieceSize: UInt64(piece))
+            let firstPieces = first.map { OPL.pieces(of: $0, in: splitDrive) } ?? []
+            var joined = Data()
+            for f in firstPieces { joined.append((try? Data(contentsOf: f)) ?? Data()) }
+            check(first?.parts == (isoBytes.count + piece - 1) / piece && joined == isoBytes
+                  && firstPieces.dropLast().allSatisfy { DiscImages.fileSize($0) == UInt64(piece) },
+                  "a ZSO is unpacked into pieces that join up to its ISO", "\(first?.parts ?? 0) pieces, \(joined.count) of \(isoBytes.count) bytes")
+            let cfg = [UInt8]((try? Data(contentsOf: splitDrive.appendingPathComponent("ul.cfg"))) ?? Data())
+            check(cfg.count == 64 && String(decoding: cfg[0..<14], as: UTF8.self) == "Ps2 Game (USA)" && cfg[14] == 0
+                  && String(decoding: cfg[32..<46], as: UTF8.self) == "ul.SLUS_123.45" && Int(cfg[47]) == first?.parts
+                  && cfg[48] == first?.media && cfg[53] == 0x08,
+                  "ul.cfg lists it in OPL's 64 bytes: name, ul. and ID, pieces, disc type")
+            check(OPL.splitGames(in: splitDrive) == [first].compactMap { $0 } && OPL.hasSplit(id: "SLUS_123.45", size: UInt64(isoBytes.count), in: splitDrive),
+                  "…and reads back")
+            _ = try? OPL.writeSplit(F.appendingPathComponent("ps2.iso"), to: splitDrive, id: "SLUS_999.99", name: "Other Game", pieceSize: UInt64(piece))
+            let again = try? OPL.writeSplit(F.appendingPathComponent("ps2.iso"), to: splitDrive, id: "SLUS_123.45", name: "Renamed Game", pieceSize: UInt64(piece))
+            check(OPL.splitGames(in: splitDrive).map(\.id) == ["SLUS_999.99", "SLUS_123.45"] && !firstPieces.contains(where: exists)
+                  && again.map { OPL.pieces(of: $0, in: splitDrive).allSatisfy(exists) } == true,
+                  "the same disc again replaces its pieces and entry, keeping other games'")
+            check(((try? fm.contentsOfDirectory(atPath: splitDrive.path)) ?? []).allSatisfy { !$0.hasPrefix(".converterator-partial") },
+                  "no temporary pieces are left")
+            let splitFetch: FrontendMedia.Fetch = { u in u.path.hasSuffix("/Named_Boxarts/Renamed Game.png") ? coverPNG : nil }
+            o = await OPL.add(folder: splitDrive, fetch: splitFetch)
+            check(o.games == 2 && o.downloaded == 1 && o.notFound == ["Other Game"] && exists(splitDrive.appendingPathComponent("ART/SLUS_123.45_COV.jpg")),
+                  "Download Artwork gives split games their covers too", FrontendMedia.describe(o, frontend: .opl))
+
+            // Copying a game too big for FAT32 to an OPL drive splits it (here: a sparse 4.4 GB ISO, its split
+            // copy already there as sparse pieces, so nothing big is written)
+            let fatOPL = W.appendingPathComponent("fat-opl"), fatDVD = fatOPL.appendingPathComponent("DVD")
+            try? fm.createDirectory(at: fatDVD, withIntermediateDirectories: true)
+            let bigISO = fat.appendingPathComponent("Big PS2 Game.iso"), mystery = fat.appendingPathComponent("Mystery.iso")
+            try? fm.copyItem(at: F.appendingPathComponent("ps2.iso"), to: bigISO)
+            fm.createFile(atPath: mystery.path, contents: nil)
+            for f in [bigISO, mystery] { if let h = try? FileHandle(forWritingTo: f) { try? h.truncate(atOffset: 4_400_000_000); try? h.close() } }
+            let bigGame = OPL.SplitGame(name: "Big PS2 Game", id: "SLUS_123.45", parts: 5, media: OPL.dvdMedia)
+            for (k, p) in OPL.pieces(of: bigGame, in: fatOPL).enumerated() {
+                fm.createFile(atPath: p.path, contents: nil)
+                if let h = try? FileHandle(forWritingTo: p) { try? h.truncate(atOffset: k < 4 ? OPL.pieceSize : 4_400_000_000 - 4 * OPL.pieceSize); try? h.close() }
+            }
+            try? OPL.record(bigGame).write(to: fatOPL.appendingPathComponent("ul.cfg"))
+            DiskSpace.fatOverride = { $0.path.contains("fat-card") || $0.path.contains("fat-opl") }
+            c.copyDestination = fatDVD
+            let splitNote = await c.copyToDevice([bigISO], id: nil)
+            check(splitNote?.contains("already on") == true, "a PS2 game too big for FAT32 counts as on an OPL drive when it's there in pieces", splitNote ?? "nil")
+            let mysteryNote = await c.copyToDevice([mystery], id: nil)
+            check(mysteryNote?.contains("FAT32") == true && c.log.contains("disc ID couldn't be read") && !exists(fatDVD.appendingPathComponent("Mystery.iso")),
+                  "one whose disc ID can't be read isn't copied, saying why", mysteryNote ?? "nil")
             DiskSpace.fatOverride = nil; c.copyDestination = nil
-            try? fm.removeItem(at: fat)
+            try? fm.removeItem(at: fat); try? fm.removeItem(at: fatOPL); try? fm.removeItem(at: splitDrive)
+        }
+
+        // MARK: Network drives
+        section("Games on a network drive")
+        do {
+            check(!DiskSpace.isNetwork(W), "this Mac's own disk isn't a network drive")
+            let nas = workspace("nas-share", from: F, ["cd/game.cue", "cd/game.bin"], into: W)
+            DiskSpace.networkOverride = { $0.path.contains("/nas-share") }
+            c.verify = true; c.log = ""
+            var jobs = await runBatch([nas.appendingPathComponent("game.cue")])
+            var j = job(jobs, "nas-share/game.cue")
+            check(j?.state == .done && j?.detail.contains("verified") == true && exists(nas.appendingPathComponent("game.chd"))
+                  && c.log.contains("to this Mac to convert it here") && c.log.contains("copied game.chd to"),
+                  "a game on a network drive is copied here, converted and verified here, and its CHD copied back", j?.detail ?? "nil")
+            check(((try? fm.contentsOfDirectory(atPath: nas.path)) ?? []).allSatisfy { !$0.hasPrefix(".converterator-partial") }
+                  && !tempFolders().contains { $0.hasPrefix("converterator-here-") }, "nothing temporary is left, there or here")
+            let local = workspace("local-for-nas", from: F, ["cd/game.cue", "cd/game.bin"], into: W)
+            let nasOut = W.appendingPathComponent("nas-share-out")
+            c.outputDir = nasOut; c.log = ""
+            jobs = await runBatch([local.appendingPathComponent("game.cue")])
+            check(exists(nasOut.appendingPathComponent("game.chd")) && c.log.contains("copied game.chd to") && !c.log.contains("to this Mac to convert"),
+                  "a CHD saved to a network drive is made here first, then copied there", job(jobs, "game.cue")?.detail ?? "nil")
+            c.outputDir = nil
+            // No room on this Mac: read and written where it is
+            let tmpPath = fm.temporaryDirectory.standardizedFileURL.path
+            DiskSpace.override = { u in u.path.contains("converterator-here-") || u.standardizedFileURL.path == tmpPath ? 1_000 : nil }
+            c.overwrite = true; c.log = ""
+            jobs = await runBatch([nas.appendingPathComponent("game.cue")])
+            j = job(jobs, "nas-share/game.cue")
+            check(j?.state == .done && c.log.contains("so it's read from there") && c.log.contains("written straight to"),
+                  "without room on this Mac, it's converted on the network drive as before", c.log)
+            DiskSpace.override = nil; DiskSpace.networkOverride = nil
+            c.overwrite = false; c.verify = false
         }
 
         // MARK: Other disc image formats
