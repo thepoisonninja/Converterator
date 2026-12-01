@@ -166,7 +166,9 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
 
 @main struct Tests {
     @MainActor static func main() async {
+        #if canImport(AppKit)
         _ = NSApplication.shared
+        #endif
         let args = CommandLine.arguments
         let F = url(args[1]), W = url(args[2])
         let network = args.contains("--network")
