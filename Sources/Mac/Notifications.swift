@@ -47,3 +47,12 @@ extension Optional {
     /// Keeps the value only if it passes `test`.
     func filter(_ test: (Wrapped) -> Bool) -> Wrapped? { flatMap { test($0) ? $0 : nil } }
 }
+
+extension Notifier {
+    /// Lets the shared code (Core) ask for notifications: see Hooks in Core/Platform.swift.
+    static func connect() {
+        Hooks.batchStarting = { requestPermission() }
+        Hooks.batchFinished = { batchFinished(counts: $0, saved: $1, failed: $2) }
+        Hooks.notify = { post(id: $0, title: $1, body: $2) }
+    }
+}

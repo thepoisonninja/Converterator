@@ -1,9 +1,5 @@
 // Converterator — Shared types and helpers: a queued job, byte formatting, ISO mode, line splitting.
-import SwiftUI
-import AppKit
-import UniformTypeIdentifiers
-import UserNotifications
-import CryptoKit
+import Foundation
 
 /// Where Converterator keeps its own files (downloaded DATs, conversion record, remembered Redump results).
 /// The tests point it at a scratch folder with CONVERTERATOR_DATA_DIR, so they never touch the real one.
@@ -33,19 +29,34 @@ enum DiskSpace {
 
     nonisolated static func free(at url: URL) -> Double? {
         if let override { return override(url) }
+        #if os(Linux)
+        var st = statvfs()
+        guard statvfs(existing(url).path, &st) == 0 else { return nil }
+        return Double(st.f_bavail) * Double(st.f_frsize)
+        #else
         let v = try? existing(url).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
         if let i = v?.volumeAvailableCapacityForImportantUsage, i > 0 { return Double(i) }
         return v?.volumeAvailableCapacity.map(Double.init)
+        #endif
     }
 
     /// "EASYROMS", or "Macintosh HD".
     nonisolated static func volumeName(_ url: URL) -> String {
-        (try? existing(url).resourceValues(forKeys: [.volumeLocalizedNameKey]))?.volumeLocalizedName ?? "the disk"
+        #if os(Linux)
+        let m = mountPoint(url)
+        return m.path == "/" ? "this computer's disk" : m.lastPathComponent
+        #else
+        return (try? existing(url).resourceValues(forKeys: [.volumeLocalizedNameKey]))?.volumeLocalizedName ?? "the disk"
+        #endif
     }
 
     /// Which disk a folder is on, for adding up a batch's needs per disk.
     nonisolated static func volumeID(_ url: URL) -> String {
-        (try? existing(url).resourceValues(forKeys: [.volumeURLKey]))?.volume?.path ?? "/"
+        #if os(Linux)
+        return mountPoint(url).path
+        #else
+        return (try? existing(url).resourceValues(forKeys: [.volumeURLKey]))?.volume?.path ?? "/"
+        #endif
     }
 
     /// A message if `url`'s disk doesn't have room for `needs` bytes (plus a margin), else nil.

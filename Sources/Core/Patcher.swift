@@ -1,5 +1,8 @@
 // Converterator — Applying patches (translations, fixes) to a disc image before it's compressed.
 import Foundation
+#if canImport(Combine)
+import Combine
+#endif
 
 /// Patch formats used for disc games. xdelta is the most common for disc translations; PPF is
 /// common for PlayStation; BPS and IPS turn up now and then.
@@ -370,7 +373,7 @@ extension Patcher {
     nonisolated static func patchFiles(_ patch: URL, member: String?, unpackInto dir: URL) -> [URL] {
         guard patch.pathExtension.lowercased() == "zip" else { return [patch] }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        guard UpdateChecker.runTool("/usr/bin/ditto", ["-x", "-k", patch.path, dir.path]) == 0 else { return [] }
+        guard Platform.unzip(patch, into: dir) else { return [] }
         let all = (FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])?
             .allObjects as? [URL] ?? [])
             .filter { PatchFormat.of($0) != nil && !$0.path.contains("/__MACOSX/") }
@@ -499,8 +502,9 @@ final class PatchLibrary: ObservableObject {
     }
 
     nonisolated static func unzipMember(_ zip: URL, _ member: String) -> Data? {
+        guard let unzip = Platform.unzipTool else { return nil }
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        p.executableURL = unzip
         p.arguments = ["-p", zip.path, member]
         let pipe = Pipe(); p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return nil }

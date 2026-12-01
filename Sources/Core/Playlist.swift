@@ -1,9 +1,5 @@
 // Converterator — Multi-disc names and .m3u playlists.
-import SwiftUI
-import AppKit
-import UniformTypeIdentifiers
-import UserNotifications
-import CryptoKit
+import Foundation
 
 // MARK: - Multi-disc playlists
 

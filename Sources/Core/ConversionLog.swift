@@ -1,9 +1,5 @@
 // Converterator — Which CHDs each original was converted to.
-import SwiftUI
-import AppKit
-import UniformTypeIdentifiers
-import UserNotifications
-import CryptoKit
+import Foundation
 
 // MARK: - Conversion log
 

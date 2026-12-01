@@ -1,9 +1,13 @@
 // Open PS2 Loader: covers for its ART folder, named by each disc's ID (read from SYSTEM.CNF inside the ISO or
 // ZSO), and the 4 GB limit of FAT32 drives, which OPL's USB drives often are.
 import Foundation
+#if canImport(Compression)
 import Compression
+#endif
+#if canImport(ImageIO)
 import ImageIO
 import UniformTypeIdentifiers
+#endif
 
 /// Reads an ISO's bytes from a plain ISO, or from a CSO or ZSO (compressed in blocks, with an index of where each
 /// block starts; CSO blocks are Deflate, ZSO blocks LZ4).
@@ -71,6 +75,7 @@ final class DiscReader {
         if plain {
             data = Array(raw.prefix(blockSize))
         } else {
+            #if canImport(Compression)
             data = [UInt8](repeating: 0, count: blockSize)
             let algorithm = kind == .cso ? COMPRESSION_ZLIB : COMPRESSION_LZ4_RAW   // (Apple's ZLIB is raw Deflate)
             let got = data.withUnsafeMutableBufferPointer { dst in
@@ -80,6 +85,10 @@ final class DiscReader {
             }
             guard got > 0 else { return nil }
             data.removeSubrange(got...)
+            #else
+            guard let d = kind == .cso ? Inflate.decode(raw, limit: blockSize) : LZ4.decode(raw, limit: blockSize), !d.isEmpty else { return nil }
+            data = d
+            #endif
         }
         cached = (n, data)
         return data
@@ -145,6 +154,9 @@ enum OPL {
 
     /// A cover as OPL wants it: a 140 × 200 JPEG (bigger pictures slow it down and use up the PS2's memory).
     nonisolated static func coverJPEG(_ picture: Data, width: Int = 140, height: Int = 200) -> Data? {
+        #if !canImport(ImageIO)
+        return nil   // (not on Linux yet)
+        #else
         guard let src = CGImageSourceCreateWithData(picture as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(src, 0, nil),
               let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -159,6 +171,7 @@ enum OPL {
         guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(dest, scaled, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
         return CGImageDestinationFinalize(dest) ? out as Data : nil
+        #endif
     }
 
     /// Gives each game on an OPL drive its cover in ART (`<ID>_COV.jpg`), keeping covers already there: the ISOs
@@ -357,10 +370,12 @@ extension DiskSpace {
     /// Whether a folder is on a FAT drive (FAT32, as most USB sticks and SD cards come formatted).
     nonisolated static func isFAT(_ url: URL) -> Bool {
         if let fatOverride { return fatOverride(url) }
-        var st = statfs()
-        guard statfs(existing(url).path, &st) == 0 else { return false }
-        let type = withUnsafeBytes(of: st.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        return type == "msdos"
+        guard let fs = fileSystem(url) else { return false }
+        #if os(Linux)
+        return fs.magic == 0x4D44   // (MSDOS_SUPER_MAGIC: vfat and msdos)
+        #else
+        return fs.name == "msdos"
+        #endif
     }
     /// Lets the tests pretend a folder is on a FAT32 drive.
     nonisolated(unsafe) static var fatOverride: (@Sendable (URL) -> Bool)?

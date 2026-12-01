@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Notifier.connect()
         // "Convert with Converterator" in Finder's right-click menu (declared as NSServices in Info.plist).
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()

@@ -221,7 +221,7 @@ h() { shasum -a 1 "$1" | cut -c1-40; }
 (cd "$F" && zip -q redump.zip redump.dat)
 
 echo "Compiling…"
-if ! swiftc -parse-as-library -swift-version 5 $(ls Sources/*.swift | grep -v '/App.swift$') tests/Tests.swift \
+if ! swiftc -parse-as-library -swift-version 5 $(ls Sources/Core/*.swift Sources/Mac/*.swift | grep -v '/App.swift$') tests/Tests.swift \
      -o "$W/converterator-tests" > "$W/compile.log" 2>&1; then
   grep -E "error" "$W/compile.log"; echo "Compiling failed."; exit 1
 fi

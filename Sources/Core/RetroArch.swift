@@ -2,9 +2,17 @@
 import Foundation
 
 enum RetroArch {
-    /// Where RetroArch for macOS keeps its playlists.
+    /// Where RetroArch keeps its playlists: on a Mac in Application Support; on Linux in ~/.config, or in its
+    /// Flatpak's folder (as on a Steam Deck).
     nonisolated static var defaultFolder: URL {
-        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/RetroArch/playlists", isDirectory: true)
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        #if os(Linux)
+        let flatpak = home.appendingPathComponent(".var/app/org.libretro.RetroArch/config/retroarch/playlists", isDirectory: true)
+        if FileManager.default.fileExists(atPath: flatpak.path) { return flatpak }
+        return home.appendingPathComponent(".config/retroarch/playlists", isDirectory: true)
+        #else
+        return home.appendingPathComponent("Library/Application Support/RetroArch/playlists", isDirectory: true)
+        #endif
     }
 
     struct Entry: Sendable, Equatable {

@@ -1,6 +1,6 @@
 // Library Report → Sort into System Folders…: moves the CHDs and RVZs already in a library into a folder per
 // system (with their .m3u playlists), optionally renaming them to their Redump names.
-import AppKit
+import Foundation
 
 struct OrganizePlan: Sendable {
     struct Move: Sendable {
@@ -191,77 +191,4 @@ enum Organize {
         try? fm.removeItem(at: recordFile)
         return (restored, skipped)
     }
-}
-
-extension Library {
-    /// Works out the plan in the background, asks, then moves.
-    func sortIntoSystemFolders() {
-        guard let folder else { return }
-        let c = Converter.shared
-        let style = c.systemFolderStyle, index = RedumpDB.shared.index, checked = RedumpCache.all(), chdman = c.chdman
-        isScanning = true
-        message = ""
-        Task.detached {
-            let plan = Organize.plan(folder: folder, style: style, index: index, checked: checked, chdman: chdman) { n, total in
-                Task { @MainActor in self.status = "Working out each game's system… \(n) of \(total)" }
-            }
-            await MainActor.run {
-                self.isScanning = false
-                self.confirmAndSort(plan)
-            }
-        }
-    }
-
-    private func confirmAndSort(_ plan: OrganizePlan) {
-        let c = Converter.shared
-        guard !plan.moves.isEmpty else {
-            message = plan.unknown.isEmpty
-                ? "Every game here is already in a folder per system."
-                : "Couldn't tell the system of \(plan.unknown.count) game\(plan.unknown.count == 1 ? "" : "s"), so nothing was moved."
-            return
-        }
-        let a = NSAlert()
-        a.messageText = "Move \(plan.moves.count) game\(plan.moves.count == 1 ? "" : "s") into folders per system?"
-        var info = "\(plan.bySystem).\n\nEach goes into a folder next to where it is now"
-            + (plan.playlists.isEmpty ? "." : ", with its .m3u playlist.")
-            + " Games already in a system folder are left alone."
-        if !plan.unknown.isEmpty { info += "\n\n\(plan.unknown.count) stay where they are: their system couldn't be told." }
-        if !plan.keptTogether.isEmpty { info += "\n\n\(plan.keptTogether.count) discs stay with a playlist that lists discs going elsewhere." }
-        if c.retroArchPlaylists || FileManager.default.fileExists(atPath: c.retroArchPlaylistFolder.path) {
-            info += "\n\nRetroArch playlists are updated to the new places."
-        }
-        a.informativeText = info
-        let box = NSButton(checkboxWithTitle: "Also rename \(plan.renameable) to their Redump names", target: nil, action: nil)
-        if plan.renameable > 0 { box.state = .on; a.accessoryView = box }
-        a.addButton(withTitle: "Move")
-        a.addButton(withTitle: "Cancel")
-        guard a.runModal() == .alertFirstButtonReturn else { return }
-        let raFolder = FileManager.default.fileExists(atPath: c.retroArchPlaylistFolder.path) ? c.retroArchPlaylistFolder : nil
-        let o = Organize.apply(plan, folder: folder ?? URL(fileURLWithPath: "/"), rename: plan.renameable > 0 && box.state == .on, retroArchFolder: raFolder)
-        message = "Moved \(o.moved) game\(o.moved == 1 ? "" : "s") into folders per system"
-            + (o.renamed > 0 ? ", renaming \(o.renamed)" : "") + "."
-            + (o.playlistEntries > 0 ? " Updated \(o.playlistEntries) RetroArch playlist entr\(o.playlistEntries == 1 ? "y" : "ies")." : "")
-            + (o.skipped.isEmpty ? "" : " Left \(o.skipped.count) where they were: a file with that name is already there.")
-        lastSortChanged()
-        rescan()
-    }
-
-    func undoLastSort() {
-        guard let record = Organize.lastSort() else { return }
-        let a = NSAlert()
-        a.messageText = "Undo the last sort?"
-        a.informativeText = "Puts back the \(record.moves.count) file\(record.moves.count == 1 ? "" : "s") moved into folders per system in \(URL(fileURLWithPath: record.folder).lastPathComponent) on \(record.date.formatted(date: .abbreviated, time: .shortened)), with their old names. Files moved or deleted since then are left alone."
-        a.addButton(withTitle: "Undo Sort")
-        a.addButton(withTitle: "Cancel")
-        guard a.runModal() == .alertFirstButtonReturn else { return }
-        let c = Converter.shared
-        let raFolder = FileManager.default.fileExists(atPath: c.retroArchPlaylistFolder.path) ? c.retroArchPlaylistFolder : nil
-        let r = Organize.undoLast(retroArchFolder: raFolder)
-        message = "Put back \(r.restored) file\(r.restored == 1 ? "" : "s")." + (r.skipped > 0 ? " \(r.skipped) had moved or gone since, so were left alone." : "")
-        lastSortChanged()
-        rescan()
-    }
-
-    /// For the Undo Last Sort button.
-    func lastSortChanged() { hasLastSort = Organize.lastSort() != nil }
 }

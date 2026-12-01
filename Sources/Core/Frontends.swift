@@ -3,7 +3,9 @@
 // that matches Redump, or is named after it, finds its cover. Only the picture's address is requested; nothing
 // about you or your files is sent.
 import Foundation
-import AppKit
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 /// A stop button's flag, safe to read from any thread.
 final class StopFlag: @unchecked Sendable {

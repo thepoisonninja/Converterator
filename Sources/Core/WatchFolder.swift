@@ -1,6 +1,9 @@
 // Watch folder: games (and patches) that arrive in a chosen folder, such as Downloads, are added to the list
 // and converted while the app is open.
 import Foundation
+#if canImport(Combine)
+import Combine
+#endif
 
 @MainActor
 final class WatchFolder: ObservableObject {

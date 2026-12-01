@@ -4,7 +4,9 @@
 // folder's table is copied exactly as it is, with only the new places of its files written in, so the folder
 // tree the Xbox searches stays the one on the disc.
 import Foundation
+#if canImport(CryptoKit)
 import CryptoKit
+#endif
 
 enum XISO {
     nonisolated static let sectorSize = 2048
