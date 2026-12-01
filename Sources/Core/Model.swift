@@ -1,5 +1,8 @@
 // Converterator — Shared types and helpers: a queued job, byte formatting, ISO mode, line splitting.
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#endif
 
 /// Where Converterator keeps its own files (downloaded DATs, conversion record, remembered Redump results).
 /// The tests point it at a scratch folder with CONVERTERATOR_DATA_DIR, so they never touch the real one.

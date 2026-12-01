@@ -6,19 +6,37 @@
 # Usage:  ./tests/test.sh             (about a minute; needs chdman)
 #         ./tests/test.sh --network   (also downloads one real DAT from redump.org)
 #
+# On Linux it tests the shared code (Sources/Core) and the command-line tool, with the tools installed there
+# (chdman from mame-tools, xdelta3, 7-Zip, xorriso and zip; maxcso, dolphin-tool and PSXPackager if present:
+# sections needing one that isn't are skipped). On a Mac it tests the app's code too, with its bundled tools.
+#
 # Everything happens in a temporary folder that's deleted afterwards. The app's real settings,
 # Application Support folder and your Trash are never touched.
 set -euo pipefail
 cd "${0:A:h}/.."
 
-command -v chdman >/dev/null || { echo "chdman not found: brew install rom-tools"; exit 1; }
-# The bundled tools (xdelta3 for patch tests), downloaded by build.sh into vendor/
-./build.sh --fetch-only >/dev/null
-XDELTA=$(ls -d "$PWD"/vendor/xdelta3-*/ | head -1); XDELTA=${XDELTA%/}
-PSX="$PWD/vendor/$([[ "$(uname -m)" == arm64 ]] && echo osx-arm64 || echo osx-x64)"
-DOLPHIN=$(ls -d "$PWD"/vendor/dolphin-tool-*/ | head -1); DOLPHIN=${DOLPHIN%/}
-SEVENZ=$(ls -d "$PWD"/vendor/7zz-*/ | head -1); SEVENZ=${SEVENZ%/}
-MAXCSO=$(ls -d "$PWD"/vendor/maxcso-*/ | head -1); MAXCSO=${MAXCSO%/}
+LINUX=0; [[ "$(uname)" == Linux ]] && LINUX=1
+if (( LINUX )); then
+  for t in chdman xdelta3 xorriso zip unzip; do
+    command -v $t >/dev/null || { echo "$t not found (apt install mame-tools xdelta3 xorriso zip unzip 7zip)"; exit 1; }
+  done
+  XDELTA3=$(command -v xdelta3); SEVENZZ=$(command -v 7zz || command -v 7z || true)
+  [[ -n "$SEVENZZ" ]] || { echo "7-Zip not found (apt install 7zip)"; exit 1; }
+  TOOLS_DIRS=""
+  SOURCES=(Sources/Core/*.swift)
+else
+  command -v chdman >/dev/null || { echo "chdman not found: brew install rom-tools"; exit 1; }
+  # The bundled tools (xdelta3 for patch tests), downloaded by build.sh into vendor/
+  ./build.sh --fetch-only >/dev/null
+  XDELTA=$(ls -d "$PWD"/vendor/xdelta3-*/ | head -1); XDELTA=${XDELTA%/}
+  PSX="$PWD/vendor/$([[ "$(uname -m)" == arm64 ]] && echo osx-arm64 || echo osx-x64)"
+  DOLPHIN=$(ls -d "$PWD"/vendor/dolphin-tool-*/ | head -1); DOLPHIN=${DOLPHIN%/}
+  SEVENZ=$(ls -d "$PWD"/vendor/7zz-*/ | head -1); SEVENZ=${SEVENZ%/}
+  MAXCSO=$(ls -d "$PWD"/vendor/maxcso-*/ | head -1); MAXCSO=${MAXCSO%/}
+  XDELTA3="$XDELTA/xdelta3"; SEVENZZ="$SEVENZ/7zz"
+  TOOLS_DIRS="$XDELTA:$PSX:$DOLPHIN:$SEVENZ:$MAXCSO"
+  SOURCES=($(ls Sources/Core/*.swift Sources/Mac/*.swift | grep -v '/App.swift$'))
+fi
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/converterator-tests.XXXXXX")
 # The test program keeps its settings under its own name; remove them afterwards.
@@ -40,7 +58,8 @@ echo UMD > "$F/iso/psp/UMD_DATA.BIN"; rand "$F/iso/psp/PSP_GAME/EBOOT.BIN" 20000
 printf 'BOOT2 = cdrom0:\\SLUS_123.45;1\r\nVER = 1.00\r\n' > "$F/iso/ps2/SYSTEM.CNF"; rand "$F/iso/ps2/SLUS_123.45" 300000
 printf 'BOOT = cdrom:\\SLUS_000.01;1\r\n' > "$F/iso/ps1/SYSTEM.CNF"
 head -c 500000 /dev/zero > "$F/iso/plain/data.bin"
-for d in psp ps2 ps1 plain; do hdiutil makehybrid -quiet -iso -o "$F/$d.iso" "$F/iso/$d"; done
+mkiso() { if (( LINUX )); then xorriso -as mkisofs -quiet -o "$2" "$1" 2>/dev/null; else hdiutil makehybrid -quiet -iso -o "$2" "$1"; fi; }
+for d in psp ps2 ps1 plain; do mkiso "$F/iso/$d" "$F/$d.iso"; done
 dd if=/dev/zero of="$F/big.iso" bs=1 count=1 seek=1000000000 2>/dev/null
 
 # A one-track CD
@@ -91,7 +110,7 @@ cp "$F/plain.iso" "$F/zip/stage/two/alpha.iso"; cp "$F/ps1.iso" "$F/zip/stage/tw
 (cd "$F/zip/stage/two" && zip -qr "$F/zip/two.zip" alpha.iso beta.iso)
 echo cart > "$F/zip/stage/rom.sfc"; (cd "$F/zip/stage" && zip -q "$F/zip/snes.zip" rom.sfc)
 # .7z (made with the bundled 7-Zip) and .rar: one game in a subfolder, and one split over three parts
-(cd "$F/zip/stage/two" && "$SEVENZ/7zz" a -bd -bso0 "$F/zip/seven.7z" alpha.iso >/dev/null)
+(cd "$F/zip/stage/two" && "$SEVENZZ" a -bd -bso0 "$F/zip/seven.7z" alpha.iso >/dev/null)
 mkdir -p "$F/rar"
 python3 -I tests/make_rar.py "$F/rar/one.rar" "$F/cd/game.cue=Game One/game.cue" "$F/cd/game.bin=Game One/game.bin"
 python3 -I tests/make_rar.py --volumes 3 "$F/rar/Split Game" "$F/two/Two.cue=Two.cue" \
@@ -116,10 +135,10 @@ printf 'FILE "Base.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n' 
 cp "$F/patch/Base.bin" "$F/patch/target.bin"
 printf 'TRANSLATED TEXT GOES HERE' | dd of="$F/patch/target.bin" bs=1 seek=5000 conv=notrunc 2>/dev/null
 printf 'MORE ENGLISH' | dd of="$F/patch/target.bin" bs=1 seek=300000 conv=notrunc 2>/dev/null
-"$XDELTA/xdelta3" -e -f -s "$F/patch/Base.bin" "$F/patch/target.bin" "$F/patch/Base (English).xdelta"
+"$XDELTA3" -e -f -s "$F/patch/Base.bin" "$F/patch/target.bin" "$F/patch/Base (English).xdelta"
 cp "$F/two/Two (Track 2).bin" "$F/patch/two-track2-target.bin"
 printf 'NEW AUDIO?' | dd of="$F/patch/two-track2-target.bin" bs=1 seek=1000 conv=notrunc 2>/dev/null
-"$XDELTA/xdelta3" -e -f -s "$F/two/Two (Track 2).bin" "$F/patch/two-track2-target.bin" "$F/patch/Two (Fixed).xdelta"
+"$XDELTA3" -e -f -s "$F/two/Two (Track 2).bin" "$F/patch/two-track2-target.bin" "$F/patch/Two (Fixed).xdelta"
 /usr/bin/python3 -I - "$F/patch/Base.bin" "$F/patch/target.bin" "$F/patch" <<'PY'
 import sys, zlib, struct
 src, tgt, out = open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read(), sys.argv[3]
@@ -185,7 +204,7 @@ mkdir -p "$F/ps1"
 for d in 1 2; do /usr/bin/python3 -I tests/make_ps1_disc.py "$F/ps1/PS1 Game (Disc $d).bin" "$F/ps1/PS1 Game (Disc $d).cue" "SLUS_012.3$d" $d; done
 cp "$F/ps1/PS1 Game (Disc 1).bin" "$F/ps1/patched-disc1.bin"
 printf 'ENGLISH' | dd of="$F/ps1/patched-disc1.bin" bs=1 seek=200000 conv=notrunc 2>/dev/null
-"$XDELTA/xdelta3" -e -f -s "$F/ps1/PS1 Game (Disc 1).bin" "$F/ps1/patched-disc1.bin" "$F/ps1/psgameenglish.xdelta"
+"$XDELTA3" -e -f -s "$F/ps1/PS1 Game (Disc 1).bin" "$F/ps1/patched-disc1.bin" "$F/ps1/psgameenglish.xdelta"
 chdman createcd -i "$F/ps1/PS1 Game (Disc 1).cue" -o "$F/ps1/PS1 Game (Disc 1).chd" >/dev/null 2>&1
 
 # GameCube: a minimal disc image (the header's magic number is what marks it), a patched copy and its patch.
@@ -203,10 +222,10 @@ open(f"{d}/gc-patched.iso", "wb").write(data)
 wii = bytearray(0x100); wii[0x18:0x1C] = struct.pack(">I", 0x5D1C9EA3)
 open(f"{d}/wii-header.iso", "wb").write(wii)
 PY
-"$XDELTA/xdelta3" -e -f -s "$F/gc/GC Game (USA).iso" "$F/gc/gc-patched.iso" "$F/gc/gcgameenglish.xdelta"
+"$XDELTA3" -e -f -s "$F/gc/GC Game (USA).iso" "$F/gc/gc-patched.iso" "$F/gc/gcgameenglish.xdelta"
 
 # A Redump DAT that knows some of these
-h() { shasum -a 1 "$1" | cut -c1-40; }
+h() { if command -v shasum >/dev/null; then shasum -a 1 "$1"; else sha1sum "$1"; fi | cut -c1-40; }
 {
   echo '<?xml version="1.0"?><datafile><header><name>Test - Redump</name></header>'
   echo "<game name=\"Good Game (USA)\"><rom name=\"Good Game (USA).cue\" sha1=\"0000000000000000000000000000000000000000\"/><rom name=\"Good Game (USA).bin\" sha1=\"$(h "$F/cd/game.bin")\"/></game>"
@@ -221,10 +240,39 @@ h() { shasum -a 1 "$1" | cut -c1-40; }
 (cd "$F" && zip -q redump.zip redump.dat)
 
 echo "Compiling…"
-if ! swiftc -parse-as-library -swift-version 5 $(ls Sources/Core/*.swift Sources/Mac/*.swift | grep -v '/App.swift$') tests/Tests.swift \
+if ! swiftc -parse-as-library -swift-version 5 $SOURCES tests/Tests.swift \
      -o "$W/converterator-tests" > "$W/compile.log" 2>&1; then
   grep -E "error" "$W/compile.log"; echo "Compiling failed."; exit 1
 fi
 
 echo "Running…"
-CONVERTERATOR_DATA_DIR="$W/data" CONVERTERATOR_TOOLS_DIRS="$XDELTA:$PSX:$DOLPHIN:$SEVENZ:$MAXCSO" "$W/converterator-tests" "$F" "$W/work" "${1:-}" "$PWD"
+# (On Linux, the Trash is the desktop's in XDG_DATA_HOME: a folder of the test's own.)
+FAILED=0
+CONVERTERATOR_DATA_DIR="$W/data" CONVERTERATOR_TOOLS_DIRS="$TOOLS_DIRS" XDG_DATA_HOME="$W/xdg" \
+  "$W/converterator-tests" "$F" "$W/work" "${1:-}" "$PWD" || FAILED=1
+
+# The command-line tool, as someone would use it
+echo "\nThe converterator command"
+if ! swiftc -parse-as-library -swift-version 5 Sources/Core/*.swift Sources/CLI/*.swift -o "$W/converterator" > "$W/cli-compile.log" 2>&1; then
+  grep -E "error" "$W/cli-compile.log"; echo "Compiling the command failed."; exit 1
+fi
+C="$W/converterator"; CL="$W/cli"; mkdir -p "$CL"
+cp "$F/cd/game.cue" "$F/cd/game.bin" "$CL/"; cp "$F/chd/bad.chd" "$CL/"
+export CONVERTERATOR_DATA_DIR="$W/cli-data" CONVERTERATOR_TOOLS_DIRS="$TOOLS_DIRS" XDG_DATA_HOME="$W/xdg" CONVERTERATOR_STALL_SECONDS=6
+ok=0; bad=0
+t() { if eval "$2" >/dev/null 2>&1; then echo "  ✓ $1"; ok=$((ok + 1)); else echo "  ✗ $1"; bad=$((bad + 1)); fi; }
+VERSION=$(sed -nE 's/.*number = "([^"]+)".*/\1/p' Sources/Core/Version.swift)
+t "says its version" '[[ "$("$C" --version)" == "converterator $VERSION" ]]'
+t "the version matches the app's (build.sh)" 'grep -q "<key>CFBundleShortVersionString</key><string>$VERSION</string>" build.sh'
+t "converts and verifies a game" '"$C" convert --verify "$CL/game.cue" > "$W/cli1.txt" && grep -q "verified" "$W/cli1.txt" && [[ -s "$CL/game.chd" ]]'
+t "skips it the second time" '"$C" convert "$CL/game.cue" > "$W/cli2.txt"; grep -q "already exists" "$W/cli2.txt"'
+t "saves where it's told" '"$C" convert -o "$W/cli-out" --sort-by-system "$CL/game.cue" && [[ -n "$(ls "$W/cli-out")" ]]'
+t "a damaged CHD is found (exit 1), a good one passes" '"$C" damage "$CL/game.chd" && ! "$C" damage "$CL/bad.chd"'
+t "makes a Library Report" '"$C" report "$CL" > "$W/cli3.txt" && grep -q "CHDs: " "$W/cli3.txt"'
+t "checking without Redump DATs says how to get them (exit 3)" '"$C" check "$CL/game.chd"; [[ $? == 3 ]]'
+t "a mistake in the command exits with 2" '"$C" convert --nonsense "$CL"; [[ $? == 2 ]]'
+t "a missing file is a mistake too" '"$C" convert "$CL/nothing.cue"; [[ $? == 2 ]]'
+t "lists its tools" '"$C" tools > "$W/cli4.txt"; grep -q "^chdman .*/chdman" "$W/cli4.txt"'
+echo "$ok passed, $bad failed"
+(( bad == 0 )) || FAILED=1
+exit $FAILED

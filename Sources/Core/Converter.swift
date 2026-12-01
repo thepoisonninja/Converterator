@@ -455,10 +455,13 @@ final class Converter: ObservableObject {
     }
 
     nonisolated static var queueFile: URL { AppPaths.dataDir.appendingPathComponent("queue.json") }
+    /// Off for the command-line tool: it neither picks up the app's saved list nor replaces it.
+    nonisolated(unsafe) static var keepsQueue = true
     private var savedSignature = ""
 
     /// Saves the list whenever a file is added, removed, or changes state (not on every progress tick).
     private func saveQueueIfChanged() {
+        guard Converter.keepsQueue else { return }
         let signature = jobs.map { "\($0.id)\($0.state)\($0.patch?.path ?? "")\($0.morePatches.count)" }.joined(separator: ",")
         guard signature != savedSignature else { return }
         savedSignature = signature
@@ -494,6 +497,7 @@ final class Converter: ObservableObject {
     }
 
     private func restoreQueue() {
+        guard Converter.keepsQueue else { return }
         let restored = Converter.loadQueue(from: Converter.queueFile)
         guard !restored.isEmpty else { return }
         jobs = restored
@@ -581,6 +585,7 @@ final class Converter: ObservableObject {
     }
 
     func append(_ s: String) {
+        Hooks.log(s)
         log += s + "\n"
         if log.count > 200_000 { log = String(log.suffix(150_000)) }
     }
@@ -1525,7 +1530,7 @@ final class Converter: ObservableObject {
     nonisolated static let stalledStatus: Int32 = -2
     /// How long chdman may go without its percentage moving. Its counter steps every 0.1%, which
     /// even a 9 GB DVD on a slow drive passes in seconds; chdman can hang forever verifying a damaged CHD.
-    static var stallTimeout: TimeInterval = 180
+    static var stallTimeout: TimeInterval = Double(ProcessInfo.processInfo.environment["CONVERTERATOR_STALL_SECONDS"] ?? "") ?? 180   // (the tests shorten it)
 
     /// The failure text for a chdman exit status.
     static func chdmanFailure(_ status: Int32) -> String {

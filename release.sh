@@ -76,6 +76,9 @@ if [[ "$CURRENT" != "$VERSION" ]]; then
   BUILD=$((BUILD + 1))
   sed -i '' -E "s#(<key>CFBundleShortVersionString</key><string>)[^<]+(</string>)#\1$VERSION\2#; s#(<key>CFBundleVersion</key><string>)[0-9]+(</string>)#\1$BUILD\2#" build.sh
 fi
+# (The command-line tool says its version from here.)
+sed -i '' -E "s/(static let number = \")[^\"]+(\")/\1$VERSION\2/" Sources/Core/Version.swift
+grep -q "number = \"$VERSION\"" Sources/Core/Version.swift || fail "Couldn't set the version in Sources/Core/Version.swift."
 print "Version $VERSION, build $BUILD."
 
 # 4. Build and notarize
@@ -88,8 +91,8 @@ BUILT=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Converter
 
 # 5. Commit, push, publish
 step "Publishing"
-if [[ -n "$(git status --porcelain build.sh)" ]]; then
-  git add build.sh
+if [[ -n "$(git status --porcelain build.sh Sources/Core/Version.swift)" ]]; then
+  git add build.sh Sources/Core/Version.swift
   git commit -q -m "Release $VERSION" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 fi
 git push -q origin main

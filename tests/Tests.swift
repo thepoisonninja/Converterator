@@ -1,9 +1,20 @@
 // Converterator's tests. Built and run by tests/test.sh, which makes the sample files first.
 // Arguments: <fixtures folder> <scratch folder> [--network] <repo folder>
+import Foundation
+#if canImport(AppKit)
 import AppKit
-import CryptoKit
 import AppIntents
 import ImageIO
+#endif
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
+#if canImport(Compression)
+import Compression
+#endif
+#if canImport(Glibc)
+import Glibc
+#endif
 
 var failures = 0, passes = 0
 func check(_ ok: Bool, _ what: String, _ detail: @autoclosure () -> String = "") {
@@ -11,6 +22,35 @@ func check(_ ok: Bool, _ what: String, _ detail: @autoclosure () -> String = "")
     else { failures += 1; print("  ✗ \(what)\(detail().isEmpty ? "" : " — \(detail())")") }
 }
 func section(_ name: String) { print("\n\(name)") }
+/// Whether the tools a section needs are here. On a Mac they always are (the app bundles them, so a missing one
+/// should fail); on Linux a section needing one that isn't installed is skipped, and the summary says so.
+var skippedSections: [String] = []
+func has(_ tools: String...) -> Bool {
+    let missing = tools.filter { Converter.findTool($0) == nil }
+    #if os(macOS)
+    return true
+    #else
+    guard missing.isEmpty else {
+        skippedSections.append(missing.joined(separator: ", "))
+        print("  – skipped: needs \(missing.joined(separator: ", ")), which isn't installed")
+        return false
+    }
+    return true
+    #endif
+}
+/// A zip of a folder's contents, or of one file.
+func makeZip(_ source: URL, _ zip: URL) {
+    #if os(macOS)
+    _ = Platform.run("/usr/bin/ditto", ["-c", "-k", source.path, zip.path])
+    #else
+    var isDir: ObjCBool = false
+    _ = FileManager.default.fileExists(atPath: source.path, isDirectory: &isDir)
+    let p = Process(); p.executableURL = Converter.findTool("zip")
+    p.currentDirectoryURL = isDir.boolValue ? source : source.deletingLastPathComponent()
+    p.arguments = ["-q", "-r", zip.path, isDir.boolValue ? "." : source.lastPathComponent]
+    try? p.run(); p.waitUntilExit()
+    #endif
+}
 
 let fm = FileManager.default
 func url(_ path: String) -> URL { URL(fileURLWithPath: path) }
@@ -155,9 +195,11 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             check(p?.key == key && p?.disc == disc, "“\(n)”", "got \(p.map { "\($0.key) / \($0.disc)" } ?? "none")")
         }
         check(Converter.safeFileName("A: B / C") == "A - B - C", "Redump names made safe for files")
+        #if os(macOS)
         check(UpdateChecker.isNewer("1.10.0", than: "1.9.0") && !UpdateChecker.isNewer("1.9.0", than: "1.10.0")
               && UpdateChecker.isNewer("v2.0", than: "1.99.9") && !UpdateChecker.isNewer("1.9", than: "1.9.0"),
               "version comparison (1.10 is newer than 1.9)")
+        #endif
 
         // MARK: ISO type
         section("ISO: CD or DVD")
@@ -701,6 +743,7 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
 
         // MARK: GameCube and Wii
         section("GameCube and Wii (RVZ)")
+        if has("dolphin-tool") {
         check(Converter.isNintendoDisc(F.appendingPathComponent("gc/GC Game (USA).iso"))
               && Converter.isNintendoDisc(F.appendingPathComponent("gc/wii-header.iso"))
               && !Converter.isNintendoDisc(F.appendingPathComponent("ps2.iso")) && !Converter.isNintendoDisc(F.appendingPathComponent("plain.iso")),
@@ -750,9 +793,11 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
         jobs = await runBatch([prvz])
         check(sha1(gcp.appendingPathComponent("GC Game (English).iso")) == sha1(F.appendingPathComponent("gc/gc-patched.iso")), "…with the patch in it")
         c.clearAll()
+        }
 
         // MARK: Making PBPs
         section("Making PBPs (PSP / PS Vita)")
+        if has("psxpackager") {
         @MainActor func pbpBins(_ pbp: URL) -> [String] {
             let out = W.appendingPathComponent("pbp-out-\(UUID().uuidString)")
             try? fm.createDirectory(at: out, withIntermediateDirectories: true)
@@ -804,6 +849,7 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
               "a disc that isn't a PlayStation game is refused", jobs.first?.detail ?? "")
         c.outputFormat = .chd
         c.clearAll()
+        }
 
         // MARK: Systems
         section("Telling systems apart")
@@ -1002,13 +1048,13 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
         try! Data("SBI\0".utf8).write(to: sbiZipDir.appendingPathComponent("A Game (Europe).sbi"))
         try! Data("not one".utf8).write(to: sbiZipDir.appendingPathComponent("readme.txt"))
         let sbiZip = W.appendingPathComponent("sbi.zip")
-        _ = UpdateChecker.runTool("/usr/bin/ditto", ["-c", "-k", sbiZipDir.path, sbiZip.path])
+        makeZip(sbiZipDir, sbiZip)
         let setName = "Sony - PlayStation - SBI Subchannels (1) (2026-06-15 11-49-57).zip"
         do { try LibCrypt.install(zip: sbiZip, name: setName) } catch { check(false, "Redump's set installs", "\(error)") }
         check(LibCrypt.known().keys.sorted() == ["a game (europe)"] && LibCrypt.downloadedName == setName,
               "Redump's set of .sbi files is unpacked (and nothing else), and its name kept", "\(LibCrypt.known().keys.sorted())")
         let notSBI = W.appendingPathComponent("not-sbi.zip")
-        _ = UpdateChecker.runTool("/usr/bin/ditto", ["-c", "-k", F.appendingPathComponent("cd/game.cue").path, notSBI.path])
+        makeZip(F.appendingPathComponent("cd/game.cue"), notSBI)
         check((try? LibCrypt.install(zip: notSBI, name: "x.zip")) == nil && LibCrypt.downloadedName == setName,
               "a download without .sbi files is refused, and the set already there stays")
 
@@ -1120,6 +1166,7 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
 
         // MARK: Damaged files
         section("Damaged files")
+        if has("dolphin-tool") {
         let dmg = workspace("damage", from: F, ["chd/game.chd", "chd/bad.chd"], into: W)
         let dolphin = Converter.findTool("dolphin-tool")!
         // A GameCube disc of random data: dolphin-tool stores it uncompressed, so damage to it reads without error
@@ -1181,6 +1228,7 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
         try! fm.moveItem(at: dmg.appendingPathComponent("game.chd"), to: dmg.appendingPathComponent("Game (USA).chd"))
         check(DamageRecord.entry(for: dmg.appendingPathComponent("Game (USA).chd"), in: DamageRecord.all())?.damaged == false, "a result follows a renamed file")
         dc.clear()
+        }
 
         // MARK: Watch folder
         section("Watch folder")
@@ -1264,6 +1312,60 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             check(misses == 0, "…for conversions too (10 runs)", "\(misses) runs short, last \(seen.count) lines")
         }
 
+        // MARK: What differs on Linux
+        section("SHA-1, Deflate, LZ4, the Trash and disks (the parts that differ on Linux)")
+        do {
+            func hex(_ b: [UInt8]) -> String { b.map { String(format: "%02x", $0) }.joined() }
+            check(hex(PortableSHA1.hash(data: Data())) == "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+                  && hex(PortableSHA1.hash(data: Data("abc".utf8))) == "a9993e364706816aba3e25717850c26c9cd0d89d"
+                  && hex(PortableSHA1.hash(data: Data(repeating: 0x61, count: 1_000_000))) == "34aa973cd4c4daa4f61eeb2bdbad27316534016f",
+                  "SHA-1 in Swift gives the standard answers")
+            var pieces = PortableSHA1()
+            for chunk in stride(from: 0, to: 1_000_000, by: 7_777) { pieces.update(data: Data(repeating: 0x61, count: min(7_777, 1_000_000 - chunk))) }
+            check(hex(pieces.finalize()) == "34aa973cd4c4daa4f61eeb2bdbad27316534016f", "…fed in uneven pieces too")
+            #if canImport(CryptoKit)
+            let sizes = [1, 55, 56, 57, 63, 64, 65, 119, 120, 128, 1000, 70_001]
+            check(sizes.allSatisfy { n in
+                let d = Data((0..<n).map { UInt8(truncatingIfNeeded: $0 &* 7 &+ n) })
+                return hex(PortableSHA1.hash(data: d)) == hex(Array(Insecure.SHA1.hash(data: d)))
+            }, "…and the same as CryptoKit's, at every padding length")
+            #endif
+            // LZ4: "abcd", then 8 bytes from 4 back, then "!"
+            check(LZ4.decode([0x44, 0x61, 0x62, 0x63, 0x64, 0x04, 0x00, 0x10, 0x21], limit: 100).map { String(decoding: $0, as: UTF8.self) } == "abcdabcdabcd!",
+                  "an LZ4 block unpacks")
+            check(LZ4.decode([0x44, 0x61, 0x62, 0x63, 0x64, 0x09, 0x00], limit: 100) == nil, "…and a bad one is refused")
+            // Deflate (raw), from Python's zlib: "hello hello hello hello world"
+            let deflated: [UInt8] = [0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0xc8, 0xc0, 0x20, 0xcb, 0xf3, 0x8b, 0x72, 0x52, 0x00]
+            check(Inflate.decode(deflated, limit: 100).map { String(decoding: $0, as: UTF8.self) } == "hello hello hello hello world",
+                  "a Deflate stream unpacks", Inflate.decode(deflated, limit: 100).map { String(decoding: $0, as: UTF8.self) } ?? "nil")
+            #if canImport(Compression)
+            // Against Apple's: data that compresses well and badly, so stored, fixed and dynamic blocks all come up
+            var text = Data()
+            for i in 0..<3000 { text.append(contentsOf: Array("line \(i % 97) of a sample disc's text, more or less ".utf8)) }
+            var noise = Data(count: 20_000); for i in 0..<noise.count { noise[i] = UInt8(truncatingIfNeeded: (i &* 2_654_435_761) >> 13) }
+            func apple(_ d: Data, _ algorithm: compression_algorithm) -> [UInt8] {
+                var out = [UInt8](repeating: 0, count: d.count + 4096)
+                let n = out.withUnsafeMutableBufferPointer { o in d.withUnsafeBytes { i in
+                    compression_encode_buffer(o.baseAddress!, o.count, i.bindMemory(to: UInt8.self).baseAddress!, d.count, nil, algorithm) } }
+                return Array(out.prefix(n))
+            }
+            for (name, d) in [("text", text), ("noise", noise), ("mixed", text.prefix(30_000) + noise)] {
+                check(Inflate.decode(apple(d, COMPRESSION_ZLIB), limit: d.count) == Array(d), "Deflate in Swift unpacks what Apple's packed (\(name))")
+                check(LZ4.decode(apple(d, COMPRESSION_LZ4_RAW), limit: d.count) == Array(d), "LZ4 in Swift unpacks what Apple's packed (\(name))")
+            }
+            #endif
+            check((DiskSpace.free(at: W) ?? 0) > 0 && !DiskSpace.volumeName(W).isEmpty && !DiskSpace.isNetwork(W),
+                  "free space, the disk's name, and that it's not a network drive")
+            #if os(Linux)
+            let junk = W.appendingPathComponent("trash me.txt"); try? Data("x".utf8).write(to: junk)
+            let trashHome = URL(fileURLWithPath: ProcessInfo.processInfo.environment["XDG_DATA_HOME"] ?? NSHomeDirectory() + "/.local/share").appendingPathComponent("Trash")
+            do { try Platform.trash(junk) } catch { check(false, "a file goes to the Trash", "\(error)") }
+            let info = (try? String(contentsOf: trashHome.appendingPathComponent("info/trash me.txt.trashinfo"), encoding: .utf8)) ?? ""
+            check(!exists(junk) && exists(trashHome.appendingPathComponent("files/trash me.txt")) && info.contains("Path=") && info.contains("trash%20me.txt"),
+                  "a file goes to the desktop's Trash, with a note of where it was", info)
+            #endif
+        }
+
         // MARK: Open PS2 Loader
         section("Open PS2 Loader covers, and FAT32's 4 GB limit")
         do {
@@ -1288,6 +1390,7 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             try? fm.copyItem(at: zso, to: dvd.appendingPathComponent("Ps2 Game (USA).zso"))
             try? fm.copyItem(at: F.appendingPathComponent("ps2.iso"), to: dvd.appendingPathComponent("SLUS_123.45.Ps2 Game.iso"))
             try? fm.copyItem(at: F.appendingPathComponent("ps1.iso"), to: drive.appendingPathComponent("CD/Not PS2.iso"))
+            #if canImport(AppKit)
             let bigRep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 280, pixelsHigh: 400, bitsPerSample: 8, samplesPerPixel: 4,
                                           hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
             let coverPNG = bigRep.representation(using: .png, properties: [:])!
@@ -1305,9 +1408,10 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             check(o.downloaded == 0 && o.alreadyHad == 2, "covers already there are kept", FrontendMedia.describe(o, frontend: .opl))
             let none = await FrontendMedia.add(folder: cso, frontend: .opl, esdeMedia: nil, index: RedumpIndex(), checked: [:], fetch: fetch)
             check(FrontendMedia.describe(none, frontend: .opl).hasPrefix("No games found"), "a folder without DVD or CD in it says what to choose")
+            #endif
 
             // FAT32
-            check(!DiskSpace.isFAT(W), "this Mac's own disk isn't FAT32")
+            check(!DiskSpace.isFAT(W), "this computer's own disk isn't FAT32")
             check(DiskSpace.fatProblem(url("/x/a.zso"), size: 4.2e9, place: "USB") == nil
                   && DiskSpace.fatProblem(url("/x/a.zso"), size: 4.4e9, place: "USB")?.contains("exFAT") == true, "FAT32 holds files up to 4.29 GB")
             let fat = W.appendingPathComponent("fat"), card = W.appendingPathComponent("fat-card")
@@ -1358,10 +1462,12 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
                   "the same disc again replaces its pieces and entry, keeping other games'")
             check(((try? fm.contentsOfDirectory(atPath: splitDrive.path)) ?? []).allSatisfy { !$0.hasPrefix(".converterator-partial") },
                   "no temporary pieces are left")
+            #if canImport(AppKit)
             let splitFetch: FrontendMedia.Fetch = { u in u.path.hasSuffix("/Named_Boxarts/Renamed Game.png") ? coverPNG : nil }
             o = await OPL.add(folder: splitDrive, fetch: splitFetch)
             check(o.games == 2 && o.downloaded == 1 && o.notFound == ["Other Game"] && exists(splitDrive.appendingPathComponent("ART/SLUS_123.45_COV.jpg")),
                   "Download Artwork gives split games their covers too", FrontendMedia.describe(o, frontend: .opl))
+            #endif
 
             // Copying a game too big for FAT32 to an OPL drive splits it (here: a sparse 4.4 GB ISO, its split
             // copy already there as sparse pieces, so nothing big is written)
@@ -1593,6 +1699,7 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             check((LifetimeStats.load() ?? LifetimeStats()).games == after.games, "a game whose CHD was already there isn't counted again")
             check(after.sentence.hasPrefix("Converterator has converted \(after.games) game"), "the Overview's sentence", after.sentence)
 
+            #if os(macOS)
             // Covers
             let store = CoverStore.shared
             let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
@@ -1617,10 +1724,12 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             check(fetched.value == n && exists(CoverStore.missesFile), "a game with no cover isn't asked for again", "\(n) → \(fetched.value)")
             store.enabled = false
             store.fetch = FrontendMedia.download
+            #endif
         }
 
         // MARK: Find Patches on romhacking.net
         section("Find Patches on romhacking.net, and checking for updates at launch")
+        #if os(macOS)
         do {
             check(PatchFinder.searchTitle(url("/x/Racing Lagoon (Japan) (Disc 1).cue")) == "Racing Lagoon", "searches by the game's title, without its tags")
             check(PatchFinder.searchURL(title: "Tengai Makyou: Zero & More", kind: .translations).absoluteString
@@ -1653,6 +1762,9 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             check(!UpdateChecker.checkAtLaunch, "and can be turned off")
             UpdateChecker.checkAtLaunch = true
         }
+        #else
+        print("  – Mac only")
+        #endif
 
         // MARK: Xbox XISO
         section("Xbox XISO")
@@ -1800,6 +1912,7 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
 
         // MARK: Shortcuts actions
         section("Shortcuts actions")
+        #if os(macOS)
         do {
             let sc = workspace("shortcuts", from: F, ["cd/game.cue", "cd/game.bin", "chd/game.chd"], into: W)
             try? fm.moveItem(at: sc.appendingPathComponent("game.chd"), to: sc.appendingPathComponent("existing.chd"))
@@ -1830,6 +1943,9 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             check(refused.contains("from a drive"), "a file without a place on disk is refused with a reason", refused)
             c.clearAll(); DamageCheck.shared.clear()
         }
+        #else
+        print("  – Mac only")
+        #endif
 
         // MARK: Pause and the saved queue
         section("Pause, Resume and the saved queue")
@@ -1896,6 +2012,7 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
 
         // MARK: Diagnostic info
         section("Diagnostic info")
+        #if os(macOS)
         check(Diagnostics.versionPart("chdman 0.289, built from the unmodified source of MAME 0.289:") == "chdman 0.289"
               && Diagnostics.versionPart("7-Zip 26.06 by Igor Pavlov (https://www.7-zip.org), the official") == "7-Zip 26.06"
               && Diagnostics.versionPart("dolphin-tool from Dolphin 2609b, built from the unmodified source:") == "dolphin-tool from Dolphin 2609b"
@@ -1933,6 +2050,9 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
         } else {
             print("  – skipped (needs dist/Converterator.zip from notarize.sh and a signed app in /Applications)")
         }
+        #else
+        print("  – Mac only")
+        #endif
 
         // MARK: Network
         if network {
@@ -1960,6 +2080,9 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
         }
 
         print("\n\(passes) passed, \(failures) failed")
+        if !skippedSections.isEmpty {
+            print("(\(skippedSections.count) section\(skippedSections.count == 1 ? "" : "s") skipped on this computer, for want of: \(Set(skippedSections).sorted().joined(separator: "; ")))")
+        }
         exit(failures == 0 ? 0 : 1)
     }
 }

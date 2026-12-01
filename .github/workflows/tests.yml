@@ -1,4 +1,5 @@
-# Runs ./tests/test.sh on an Apple Silicon Mac and an Intel Mac for every push and pull request.
+# Runs ./tests/test.sh on an Apple Silicon Mac, an Intel Mac and Linux for every push and pull request. On Linux
+# it tests the shared code (Sources/Core) and the converterator command, and builds the command with SwiftPM.
 name: Tests
 
 on:
@@ -44,3 +45,54 @@ jobs:
 
       - name: Run the tests
         run: ./tests/test.sh
+
+  linux:
+    name: Tests (Linux)
+    runs-on: ubuntu-24.04
+    container: swift:6.2-noble
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # chdman (MAME's mame-tools), xdelta3, 7-Zip, and what the tests use to make sample discs. maxcso and
+      # PSXPackager aren't packaged: maxcso is built from source (the version build.sh bundles), PSXPackager is
+      # its own Linux release. dolphin-tool isn't here, so the GameCube/Wii tests are skipped.
+      - name: Install the tools
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            zsh mame-tools xdelta3 7zip xorriso zip unzip python3 curl ca-certificates git make g++ \
+            libuv1-dev liblz4-dev zlib1g-dev libicu74 >/dev/null
+
+      - name: Build maxcso
+        run: |
+          V=$(sed -nE 's/^MAXCSO_VERSION="([^"]+)"/\1/p' build.sh)
+          git clone --quiet --depth 1 --branch "v$V" https://github.com/unknownbrackets/maxcso.git /tmp/maxcso
+          make -s -C /tmp/maxcso -j"$(nproc)" maxcso
+          cp /tmp/maxcso/maxcso /usr/local/bin/
+
+      - name: Get PSXPackager
+        run: |
+          V=$(sed -nE 's/^PSX_VERSION="([^"]+)"/\1/p' build.sh)
+          curl -fsSL -o psx.tar.gz "https://github.com/RupertAvery/PSXPackager/releases/download/$V/psxpackager-linux-x64.tar.gz"
+          mkdir -p /opt/psxpackager && tar -xzf psx.tar.gz -C /opt/psxpackager
+          ln -s "$(find /opt/psxpackager -name psxpackager -type f | head -1)" /usr/local/bin/psxpackager
+
+      - name: Show the machine
+        run: |
+          uname -m
+          swift --version
+          chdman | head -1
+          7zz | head -2 | tail -1
+          maxcso --version | head -1 || true
+          psxpackager --help | head -1 || true
+
+      - name: Build the command with SwiftPM
+        run: |
+          swift build -c release
+          .build/release/converterator --version
+          .build/release/converterator tools
+
+      - name: Run the tests
+        run: ./tests/test.sh
+

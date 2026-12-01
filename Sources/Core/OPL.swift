@@ -234,7 +234,7 @@ extension OPL {
 
     /// "ul.C45A5E1D.SCUS_973.28.00"
     nonisolated static func pieceName(name: String, id: String, part: Int) -> String {
-        String(format: "ul.%08X.%@.%02x", ulCRC(name), id, part)
+        "ul." + String(format: "%08X", ulCRC(name)) + ".\(id)." + String(format: "%02x", part)
     }
 
     /// A name for `ul.cfg`: plain ASCII (OPL can't take others in its checksum), at most 32 characters, losing

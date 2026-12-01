@@ -2,6 +2,9 @@
 // state, SHA-1, unzipping, the Trash, notifications, and disks (FAT32, network drives, free space).
 // The Mac app sets the hooks (notifications); the command-line tool leaves them alone.
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#endif
 #if !canImport(Combine)
 /// Linux has no Combine: the Mac app watches these to redraw, the command-line tool doesn't need to.
 protocol ObservableObject: AnyObject {}
@@ -22,6 +25,8 @@ enum Hooks {
     nonisolated(unsafe) static var batchStarting: @MainActor () -> Void = {}
     /// A batch has ended: what was done, what was saved, and whether anything failed.
     nonisolated(unsafe) static var batchFinished: @MainActor (_ counts: String, _ saved: String?, _ failed: Bool) -> Void = { _, _, _ in }
+    /// Each line written to the conversion log (the command-line tool prints them).
+    nonisolated(unsafe) static var log: @MainActor (String) -> Void = { _ in }
     /// Something finished in the background that's worth a notification.
     nonisolated(unsafe) static var notify: @MainActor (_ id: String, _ title: String, _ body: String) -> Void = { _, _, _ in }
 }
