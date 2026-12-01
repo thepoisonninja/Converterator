@@ -85,18 +85,28 @@ enum Platform {
 // MARK: - Disks
 
 extension DiskSpace {
-    /// The file system's type name ("msdos", "smbfs"… on a Mac), or its magic number on Linux.
-    nonisolated static func fileSystem(_ url: URL) -> (name: String, magic: Int, local: Bool)? {
+    /// The file system a folder is on: its type ("msdos", "smbfs"… on a Mac; "vfat", "cifs"… on Linux), and
+    /// whether it's a disk of this computer's rather than a network drive.
+    nonisolated static func fileSystem(_ url: URL) -> (name: String, local: Bool)? {
+        #if os(Linux)
+        // (/proc/mounts: "device mount-point type options…", a space in a name written \040; the last mount wins)
+        let mount = mountPoint(url).path
+        guard let table = try? String(contentsOfFile: "/proc/mounts", encoding: .utf8) else { return nil }
+        var type: String?
+        for line in table.split(separator: "\n") {
+            let f = line.split(separator: " ")
+            guard f.count >= 3 else { continue }
+            if f[1].replacingOccurrences(of: "\\040", with: " ") == mount { type = String(f[2]) }
+        }
+        guard let type else { return nil }
+        let network: Set<String> = ["nfs", "nfs4", "cifs", "smb3", "smbfs", "afs", "9p", "ceph", "glusterfs", "davfs",
+                                    "fuse.sshfs", "fuse.rclone", "fuse.davfs2", "fuse.smbnetfs"]
+        return (type, !network.contains(type))
+        #else
         var st = statfs()
         guard statfs(existing(url).path, &st) == 0 else { return nil }
-        #if os(Linux)
-        let magic = Int(truncatingIfNeeded: st.f_type) & 0xFFFF_FFFF
-        let network: Set<Int> = [0x6969 /* NFS */, 0x517B /* SMB */, 0xFF53_4D42 /* CIFS */, 0xFE53_4D42 /* SMB2 */,
-                                 0x5346_414F /* AFS */, 0x7375_7245 /* Coda */, 0x0102_1997 /* 9P */, 0x00C3_6400 /* Ceph */]
-        return ("", magic, !network.contains(magic))
-        #else
         let name = withUnsafeBytes(of: st.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        return (name, 0, st.f_flags & UInt32(MNT_LOCAL) != 0)
+        return (name, st.f_flags & UInt32(MNT_LOCAL) != 0)
         #endif
     }
 

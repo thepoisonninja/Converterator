@@ -4,6 +4,9 @@
 // set with the PlayStation DAT and puts the right one next to each CHD. A CloneCD image's .sub holds the
 // subchannel data itself, so a .sbi can be made from it.
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 enum LibCrypt {
     /// Redump's .sbi files, unpacked: `<Redump game name>.sbi`.

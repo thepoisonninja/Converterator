@@ -1,5 +1,11 @@
 // Converterator — Redump: DAT parsing, hashing and matching dumps, and downloading DATs from redump.org.
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 #if canImport(Combine)
 import Combine
 #endif

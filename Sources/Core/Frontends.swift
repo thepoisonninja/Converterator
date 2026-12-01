@@ -3,6 +3,9 @@
 // that matches Redump, or is named after it, finds its cover. Only the picture's address is requested; nothing
 // about you or your files is sent.
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 #if canImport(FoundationXML)
 import FoundationXML
 #endif

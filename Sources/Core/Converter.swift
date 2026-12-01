@@ -558,11 +558,18 @@ final class Converter: ObservableObject {
         if seconds < 60 { return "\(max(Int(seconds.rounded()), 1)) second\(Int(seconds.rounded()) == 1 ? "" : "s")" }
         // Round to the nearest minute so the estimate doesn't flicker every second.
         let rounded = (seconds / 60).rounded() * 60
+        #if os(Linux)
+        // (Linux's Foundation has no DateComponentsFormatter: the same words, in English)
+        let minutes = Int(rounded) / 60, h = minutes / 60, m = minutes % 60
+        func unit(_ n: Int, _ s: String) -> String { "\(n) \(s)\(n == 1 ? "" : "s")" }
+        return h == 0 ? unit(m, "minute") : m == 0 ? unit(h, "hour") : unit(h, "hour") + ", " + unit(m, "minute")
+        #else
         let f = DateComponentsFormatter()
         f.unitsStyle = .full
         f.allowedUnits = rounded >= 3600 ? [.hour, .minute] : [.minute]
         f.maximumUnitCount = 2
         return f.string(from: rounded) ?? ""
+        #endif
     }
     var batchDoneCount: Int { batchJobs.filter { $0.state == .done }.count }
     var batchFailedCount: Int { batchJobs.filter { $0.state == .failed }.count }

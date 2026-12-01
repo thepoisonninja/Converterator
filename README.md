@@ -104,6 +104,30 @@ IPS, BPS, PPF and xdelta patches are applied to a copy of the game before it's c
 - **Covers:** turn on **Settings → Covers** to see each game's box art in the file list and the Collection page. Each picture is downloaded once from libretro's thumbnail collection.
 - **Progress while you work elsewhere:** shown in the window's title and the menu bar, with Pause and Stop.
 
+### The command-line tool (Mac and Linux)
+`converterator` does the converting and checking from Terminal, a script, or a Linux machine (a Steam Deck in desktop mode, a NAS, a server over SSH). It runs the same code as the app, but only with the options you give it: the app's settings don't apply. On a Mac it shares the app's Redump DATs and conversion record.
+
+```bash
+converterator convert --verify -o ~/CHD ~/Downloads/Games    # BIN/CUE, ISO, archives… → CHD (RVZ for GameCube/Wii)
+converterator convert --make zso --copy-to /media/OPL/DVD ps2/   # ZSO for Open PS2 Loader, copied to its drive
+converterator redump update --systems psx,ps2                  # download Redump's DATs
+converterator check --rename ~/CHD                            # check CHDs and RVZs against Redump
+converterator damage ~/CHD                                    # read every file through, looking for damage
+converterator report --csv -o report.csv ~/CHD                # the Library Report
+converterator --help
+```
+
+Other options cover everything the main window has: `--sort-by-system`, `--esde-folders`, `--redump-names`, `--no-playlists`, `--retroarch`, `--trash-originals`, `--iso cd|dvd`, `--overwrite`. It exits with 0 when everything worked, 1 when something failed (or doesn't match Redump, or is damaged), 2 for a mistake in the command, and 3 when a tool it needs is missing.
+
+**On Linux** it needs chdman, from the `mame-tools` package. 7-Zip (`7zip`), xdelta3, maxcso, dolphin-tool and PSXPackager are used when they're installed (for .7z/.rar archives, xdelta patches, CSO/ZSO, GameCube/Wii and PBP). It uses the desktop's Trash, and RetroArch's playlists in `~/.config/retroarch` (or its Flatpak's folder, as on a Steam Deck). Download Artwork's Open PS2 Loader covers are Mac-only for now. Build it with Swift 6 or later (swift.org has it for most distributions):
+
+```bash
+sudo apt install mame-tools 7zip xdelta3 unzip     # Debian, Ubuntu; other distributions have them too
+git clone https://github.com/thepoisonninja/Converterator.git
+cd Converterator
+swift build -c release                              # makes .build/release/converterator
+```
+
 ### Updates, privacy and help
 - **Updates:** Converterator checks for a newer version when it opens (turn this off in **Settings → Updates**), and when you choose **Check for Updates**. It downloads the release, checks it's signed with the same Developer ID and approved by Gatekeeper, then installs it and relaunches.
 - The app connects to the internet only to:
@@ -139,7 +163,9 @@ cd Converterator
 
 `build.sh` downloads the bundled tools into `vendor/` (each checked against its SHA-256), compiles the app for Apple Silicon and Intel, merges them with `lipo`, and signs the result ad-hoc as `Converterator.app`.
 
-**Tests:** `./tests/test.sh` builds small sample discs and checks conversion (including CloneCD, Alcohol, DiscJuggler and cdrdao images), extraction, patches, Redump matching, LibCrypt files, the Library tools, XISO, artwork (including Open PS2 Loader's), OPL's split format (its file-name checksum checked against OPL's own C code), network drives, covers, device profiles, the Shortcuts actions and the updater's checks. It takes about a minute, and `--network` adds real redump.org (a DAT and the LibCrypt files) and libretro downloads. It runs on every push, on an Apple Silicon and an Intel Mac.
+**Command-line tool:** `swift build -c release` (on a Mac or Linux) makes `.build/release/converterator`.
+
+**Tests:** `./tests/test.sh` builds small sample discs and checks conversion (including CloneCD, Alcohol, DiscJuggler and cdrdao images), extraction, patches, Redump matching, LibCrypt files, the Library tools, XISO, artwork (including Open PS2 Loader's), OPL's split format (its file-name checksum checked against OPL's own C code), network drives, covers, device profiles, the Shortcuts actions, the updater's checks, the Swift Deflate, LZ4 and SHA-1 used on Linux (against Apple's), and the `converterator` command. It takes about a minute, and `--network` adds real redump.org (a DAT and the LibCrypt files) and libretro downloads. It runs on every push, on an Apple Silicon Mac, an Intel Mac and Linux. On Linux it tests the shared code and the command, skipping the sections whose tool isn't installed (dolphin-tool, on GitHub's).
 
 **Releasing:** `./release.sh 1.2.3 notes.md` runs the tests, then builds and notarizes, publishes the GitHub release, checks the download, and updates the Homebrew cask. `--dry-run` only runs the checks. It needs a Developer ID Application certificate and a saved notarization login:
 
@@ -153,10 +179,12 @@ xcrun notarytool store-credentials converterator-notary --apple-id YOUR_APPLE_ID
 
 | Path | Purpose |
 |---|---|
-| `Sources/` | The app, one file per area: `Converter.swift` (the queue and conversion), `Redump.swift`, `Patcher.swift`, `LibraryReport.swift`, `LibraryWindow.swift`, `CHDCheck.swift`, `DamageCheck.swift`, `Cleanup.swift`, `Frontends.swift`, `ArtworkView.swift` and `Covers.swift` (artwork and covers), `DiscImages.swift` (CloneCD, Alcohol, DiscJuggler), `LibCrypt.swift`, `OPL.swift` (Open PS2 Loader covers and split games, reading CSO/ZSO, FAT32), `NetworkDrives.swift`, `Profiles.swift` (device profiles and the running total), `Xbox.swift` (XISO), `CSO.swift`, `PBP.swift`, `ECM.swift`, `Nintendo.swift`, `Systems.swift`, `RetroArch.swift`, `Shortcuts.swift`, `Updates.swift`, and the windows and menus. |
+| `Sources/Core/` | Everything that isn't a window, shared by the app and the command-line tool, in plain Foundation (so it builds on Linux), one file per area: `Converter.swift` (the queue and conversion), `Redump.swift`, `Patcher.swift`, `LibraryReport.swift`, `CHDCheck.swift`, `DamageCheck.swift`, `Cleanup.swift`, `Organize.swift`, `Frontends.swift` and `Artwork.swift` (artwork and game lists), `DiscImages.swift` (CloneCD, Alcohol, DiscJuggler), `LibCrypt.swift`, `OPL.swift` (Open PS2 Loader covers and split games, reading CSO/ZSO, FAT32), `NetworkDrives.swift`, `Profiles.swift` (device profiles and the running total), `Xbox.swift` (XISO), `CSO.swift`, `PBP.swift`, `ECM.swift`, `Nintendo.swift`, `Systems.swift`, `RetroArch.swift`, and `Platform.swift` and `Decompress.swift` (what differs on Linux). |
+| `Sources/Mac/` | The Mac app's windows and menus, the Shortcuts actions, the updater, notifications, covers in the list, and Find Patches. |
+| `Sources/CLI/` | The `converterator` command. `Package.swift` builds it (with `Sources/Core`) using SwiftPM. |
 | `tests/` | `test.sh`, `Tests.swift`, and scripts that make ECM, RAR and PS1 test discs. |
 | `build.sh`, `release.sh`, `notarize.sh` | Build, release, and Developer ID signing and notarization. |
-| `.github/workflows/` | The tests, and the builds of the bundled chdman, dolphin-tool and maxcso. |
+| `.github/workflows/` | The tests (on two Macs and Linux), and the builds of the bundled chdman, dolphin-tool and maxcso. |
 | `make_icon.swift`, `AppIcon.icon`, `icon-preview*.png` | The icon. |
 
 ## Credits and licenses

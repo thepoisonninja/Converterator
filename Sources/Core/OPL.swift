@@ -371,11 +371,7 @@ extension DiskSpace {
     nonisolated static func isFAT(_ url: URL) -> Bool {
         if let fatOverride { return fatOverride(url) }
         guard let fs = fileSystem(url) else { return false }
-        #if os(Linux)
-        return fs.magic == 0x4D44   // (MSDOS_SUPER_MAGIC: vfat and msdos)
-        #else
-        return fs.name == "msdos"
-        #endif
+        return ["msdos", "vfat"].contains(fs.name)   // (a Mac says msdos, Linux vfat)
     }
     /// Lets the tests pretend a folder is on a FAT32 drive.
     nonisolated(unsafe) static var fatOverride: (@Sendable (URL) -> Bool)?
