@@ -351,8 +351,23 @@ extension OPL {
 // MARK: - FAT32's 4 GB limit
 
 extension DiskSpace {
-    /// FAT32 can't hold a file this big (4 GiB, 4.29 GB) or bigger.
-    nonisolated static let fatLimit = 4_294_967_296.0
+    /// FAT32 can't hold a file this big (4 GiB, 4.29 GB) or bigger. (The tests lower it.)
+    nonisolated(unsafe) static var fatLimit = 4_294_967_296.0
+
+    /// Says a result can't be saved on the FAT32 drive `folder` is on: its size, or nil when it's only known to
+    /// have reached the limit (a tool stopped there).
+    nonisolated static func fatMessage(_ name: String, size: Double?, at folder: URL) -> String {
+        "\(name) \(size.map { "is \(formatBytes($0))" } ?? "came out over 4.29 GB"), and \(volumeName(folder)) is formatted FAT32, "
+            + "which can't hold a file over 4.29 GB. Set Save to: a folder on your Mac or an exFAT drive instead."
+    }
+
+    /// Whether a tool that failed while writing `file` stopped because it reached FAT32's limit: it `said` "File
+    /// too large" (chdman then deletes what it wrote), or what it left is as big as FAT32 allows.
+    nonisolated static func reachedFATLimit(_ file: URL, said: Bool = false) -> Bool {
+        isFAT(file.deletingLastPathComponent()) && (said || Double(DiscImages.fileSize(file)) >= fatLimit * 0.98)
+    }
+    /// The error a tool prints when a file can't grow any more (macOS's message for EFBIG).
+    nonisolated static func saysTooLarge(_ line: String) -> Bool { line.localizedCaseInsensitiveContains("file too large") }
 
     /// Whether a folder is on a FAT drive (FAT32, as most USB sticks and SD cards come formatted).
     nonisolated static func isFAT(_ url: URL) -> Bool {

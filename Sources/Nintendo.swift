@@ -40,10 +40,23 @@ extension Converter {
         for l in lines { append("  [dolphin-tool] \(l)") }
         if cancelRequested { try? FileManager.default.removeItem(at: out); return "Cancelled" }
         guard status == 0, totalSize([out]) > 0 else {
+            let full = DiskSpace.reachedFATLimit(out, said: lines.contains(where: DiskSpace.saysTooLarge))
             try? FileManager.default.removeItem(at: out)
+            if full { return DiskSpace.fatMessage(out.lastPathComponent, size: nil, at: out.deletingLastPathComponent()) }
             return "dolphin-tool couldn't convert it\(lines.last.map { " (\($0))" } ?? "") — see log"
         }
         return nil
+    }
+
+    /// The size of the disc in an RVZ or WIA file, from its header (big-endian, 0x24 bytes in), without unpacking it.
+    nonisolated static func dolphinDiscSize(_ url: URL) -> Double? {
+        guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? h.close() }
+        guard let d = try? h.read(upToCount: 0x2C), d.count == 0x2C else { return nil }
+        let b = [UInt8](d)
+        guard [Array("RVZ\u{1}".utf8), Array("WIA\u{1}".utf8)].contains(Array(b[0..<4])) else { return nil }
+        let size = b[0x24..<0x2C].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        return size > 0 ? Double(size) : nil
     }
 
     /// Reads an RVZ (or other Dolphin format) through, checking it decompresses cleanly. Returns an error, or nil.

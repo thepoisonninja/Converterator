@@ -1421,6 +1421,60 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             c.overwrite = false; c.verify = false
         }
 
+        // MARK: Saving to a FAT32 card
+        section("Saving to a FAT32 card")
+        do {
+            let card = W.appendingPathComponent("fat-save"), realLimit = DiskSpace.fatLimit
+            let wasSorting = c.organizeBySystem
+            try? fm.createDirectory(at: card, withIntermediateDirectories: true)
+            DiskSpace.fatOverride = { $0.path.contains("/fat-save") }
+            c.organizeBySystem = false; c.outputFormat = .chd; c.verify = true; c.outputDir = card
+            check(DiskSpace.fatMessage("Big.chd", size: 5e9, at: card).contains("Big.chd is 5") == true
+                  && DiskSpace.fatMessage("Big.chd", size: nil, at: card).contains("came out over 4.29 GB"), "the message says how big, or that it reached the limit")
+            // (The sample discs stand in for big games: the limit is lowered to 500 KB.)
+            DiskSpace.fatLimit = 500_000
+            let games = workspace("fat-games", from: F, ["plain.iso"], into: W)
+            let noise = games.appendingPathComponent("Noisy Game.iso")
+            try! Data((0..<(1 << 20)).map { _ in UInt8.random(in: 0...255) }).write(to: noise)
+            c.log = ""
+            var jobs = await runBatch([games.appendingPathComponent("plain.iso")])
+            check(job(jobs, "plain.iso")?.state == .done && exists(card.appendingPathComponent("plain.chd")) && c.log.contains("copied plain.chd to"),
+                  "a game that might come out too big is made on this Mac first, and goes to the card when it fits", job(jobs, "plain.iso")?.detail ?? "nil")
+            jobs = await runBatch([noise])
+            let noisy = job(jobs, "Noisy Game.iso")
+            check(noisy?.state == .failed && noisy?.detail.contains("formatted FAT32") == true && noisy?.detail.contains("Noisy Game.chd is") == true
+                  && !exists(card.appendingPathComponent("Noisy Game.chd")),
+                  "one that doesn't fit fails before anything is written to the card, saying how big it came out", noisy?.detail ?? "nil")
+            check(((try? fm.contentsOfDirectory(atPath: card.path)) ?? []).allSatisfy { !$0.hasPrefix(".converterator-partial") }
+                  && !tempFolders().contains { $0.hasPrefix("converterator-here-") }, "nothing half-made is left on the card or this Mac")
+            // Extracting: the size is known first
+            DiskSpace.fatLimit = 100_000
+            let dvdCHD = workspace("fat-chd", from: F, ["chd/ps2.chd"], into: W).appendingPathComponent("ps2.chd")
+            jobs = await runBatch([dvdCHD])
+            check(job(jobs, "ps2.chd")?.state == .failed && job(jobs, "ps2.chd")?.detail.contains("ps2.iso is") == true
+                  && !exists(card.appendingPathComponent("ps2.iso")), "a DVD CHD isn't extracted to an ISO too big for the card", job(jobs, "ps2.chd")?.detail ?? "nil")
+            let rvzDir = W.appendingPathComponent("fat-rvz"), rvz = rvzDir.appendingPathComponent("GC Game.rvz")
+            try? fm.createDirectory(at: rvzDir, withIntermediateDirectories: true)
+            _ = await c.dolphinConvert(F.appendingPathComponent("gc/GC Game (USA).iso"), to: rvz, rvz: true)
+            check(Converter.dolphinDiscSize(rvz) == Double(DiscImages.fileSize(F.appendingPathComponent("gc/GC Game (USA).iso"))),
+                  "an RVZ's header gives its disc's size", "\(Converter.dolphinDiscSize(rvz) ?? 0)")
+            jobs = await runBatch([rvz])
+            check(job(jobs, "GC Game.rvz")?.state == .failed && job(jobs, "GC Game.rvz")?.detail.contains("formatted FAT32") == true
+                  && !exists(card.appendingPathComponent("GC Game.iso")), "nor an RVZ to an ISO too big for it", job(jobs, "GC Game.rvz")?.detail ?? "nil")
+            // A tool that stopped at the limit
+            DiskSpace.fatLimit = realLimit
+            let stopped = card.appendingPathComponent("stopped.chd"), elsewhere = W.appendingPathComponent("stopped.chd")
+            for f in [stopped, elsewhere] {
+                fm.createFile(atPath: f.path, contents: nil)
+                if let h = try? FileHandle(forWritingTo: f) { try? h.truncate(atOffset: 4_294_967_295); try? h.close() }   // (sparse)
+            }
+            check(DiskSpace.reachedFATLimit(stopped) && !DiskSpace.reachedFATLimit(elsewhere) && !DiskSpace.reachedFATLimit(card.appendingPathComponent("plain.chd")),
+                  "a file that stopped at 4 GB on a FAT32 card is told from other failures")
+            DiskSpace.fatOverride = nil; c.outputDir = nil; c.verify = false; c.organizeBySystem = wasSorting
+            for d in [card, games, rvzDir, dvdCHD.deletingLastPathComponent()] { try? fm.removeItem(at: d) }
+            try? fm.removeItem(at: elsewhere)
+        }
+
         // MARK: Other disc image formats
         section("CloneCD, Alcohol, DiscJuggler, Nero and cdrdao images")
         do {
