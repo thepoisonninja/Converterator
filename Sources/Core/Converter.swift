@@ -605,7 +605,7 @@ final class Converter: ObservableObject {
             return
         }
         cancelRequested = true
-        currentProcess?.terminate()
+        currentProcess?.stop()
     }
 
     /// Pauses the batch after the current file, or right away (`now`), in which case the current file
@@ -613,7 +613,7 @@ final class Converter: ObservableObject {
     func pause(now: Bool = false) {
         guard isRunning else { return }
         pauseRequested = true
-        if now { pauseNow = true; cancelRequested = true; currentProcess?.terminate() }
+        if now { pauseNow = true; cancelRequested = true; currentProcess?.stop() }
     }
 
     // MARK: Conversion
@@ -1559,7 +1559,7 @@ final class Converter: ObservableObject {
                 if Date().timeIntervalSince(lastChange) > Converter.stallTimeout {
                     stalled = true
                     self?.append("  chdman made no progress for \(Int(Converter.stallTimeout)) seconds; stopping it.")
-                    self?.currentProcess?.terminate()
+                    self?.currentProcess?.stop()
                     break
                 }
             }

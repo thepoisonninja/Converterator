@@ -31,6 +31,21 @@ enum Hooks {
     nonisolated(unsafe) static var notify: @MainActor (_ id: String, _ title: String, _ body: String) -> Void = { _, _, _ in }
 }
 
+extension Process {
+    /// Stops a tool: asks it to quit (SIGTERM), and forces it (SIGKILL) if it's still running `grace` seconds
+    /// later. chdman on Linux ignores SIGTERM while it's stuck verifying a damaged CHD.
+    nonisolated func stop(grace: TimeInterval = 3) {
+        guard isRunning else { return }
+        let pid = processIdentifier
+        terminate()
+        DispatchQueue.global().asyncAfter(deadline: .now() + grace) {
+            // Still there (signal 0 only checks): force it. A process that has exited but not yet been
+            // collected ignores the signal.
+            if kill(pid, 0) == 0 { kill(pid, SIGKILL) }
+        }
+    }
+}
+
 enum Platform {
     /// Runs a program and waits, its output discarded. Returns its exit status (-1 if it couldn't start).
     nonisolated static func run(_ path: String, _ args: [String]) -> Int32 {

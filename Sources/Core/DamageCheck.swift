@@ -108,7 +108,7 @@ final class DamageCheck: ObservableObject {
 
     func clear() { if !isRunning { items = []; message = "" } }
 
-    func cancel() { cancelled = true; current?.terminate() }
+    func cancel() { cancelled = true; current?.stop() }
 
     /// Checks the waiting files one at a time (reading two at once from one drive is slower, not faster).
     func start() {

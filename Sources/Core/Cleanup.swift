@@ -252,7 +252,7 @@ final class Cleanup: ObservableObject {
         let watchdog = Task.detached {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(min(5, stall / 2)))
-                if state.idle > stall { p.terminate(); break }
+                if state.idle > stall { p.stop(); break }
             }
         }
         defer { watchdog.cancel() }

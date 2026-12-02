@@ -62,7 +62,7 @@ final class CHDCheck: ObservableObject {
 
     func clear() { if !isRunning { items = []; message = "" } }
 
-    func cancel() { cancelled = true; current?.terminate() }
+    func cancel() { cancelled = true; current?.stop() }
 
     func start() {
         guard !isRunning, let chdman = Converter.shared.chdman else { return }
@@ -249,7 +249,7 @@ enum ToolRun {
         let watchdog = Task.detached {
             while useWatchdog && !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(min(5, stall / 2)))
-                if state.idle > stall { state.markStalled(); p.terminate(); break }
+                if state.idle > stall { state.markStalled(); p.stop(); break }
             }
         }
         defer { watchdog.cancel() }
