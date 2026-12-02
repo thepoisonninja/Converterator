@@ -326,7 +326,10 @@ extension Converter {
         let result: XISO.Result
         switch made {
         case .success(let r): result = r
-        case .failure(let e): try? fm.removeItem(at: partial); return fail(e.message)
+        case .failure(let e):
+            let full = DiskSpace.reachedFATLimit(partial, said: DiskSpace.saysTooLarge(e.message))
+            try? fm.removeItem(at: partial)
+            return fail(full ? DiskSpace.fatMessage(out.lastPathComponent, size: nil, at: outDir) : e.message)
         }
 
         // Verify: every file read back from the XISO must be exactly the one on the original.

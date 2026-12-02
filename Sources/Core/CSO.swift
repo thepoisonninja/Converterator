@@ -109,7 +109,9 @@ extension Converter {
         update(id) { $0.detail = "Making \(out.lastPathComponent)…"; $0.progress = nil }
         let partial = outDir.appendingPathComponent(".converterator-partial-\(out.lastPathComponent)")
         try? fm.removeItem(at: partial)
+        var tooLarge = false
         let status = await run(maxcso, ["--format=" + (fmt == "cso" ? "cso1" : "zso"), iso.path, "-o", partial.path]) { [weak self] line in
+            if DiskSpace.saysTooLarge(line) { tooLarge = true }
             if let r = line.range(of: #"(\d+)%"#, options: .regularExpression), let p = Double(line[r].dropLast()) {
                 self?.update(id) { $0.progress = p / 100; $0.fraction = p / 100; $0.detail = "Making \(label) — \(Int(p))%" }
             } else {
@@ -118,8 +120,10 @@ extension Converter {
         }
         if cancelRequested { try? fm.removeItem(at: partial); return fail("Cancelled") }
         guard status == 0, totalSize([partial]) > 0 else {
+            let full = DiskSpace.reachedFATLimit(partial, said: tooLarge)
             try? fm.removeItem(at: partial)
-            return fail("maxcso couldn't make the \(label) (exit \(status)) — see log")
+            return fail(full ? DiskSpace.fatMessage(out.lastPathComponent, size: nil, at: outDir)
+                        : "maxcso couldn't make the \(label) (exit \(status)) — see log")
         }
         do {
             if fm.fileExists(atPath: out.path) { try fm.removeItem(at: out) }

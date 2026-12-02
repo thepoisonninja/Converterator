@@ -763,13 +763,17 @@ final class Converter: ObservableObject {
             && src.pathExtension.lowercased() != "pbp"
             && fm.fileExists(atPath: outDir.appendingPathComponent(outName + (Converter.isNintendoDisc(src) ? ".rvz" : ".chd")).path)
         var hereNeeds: Double?   // room this Mac needs besides the game, when it's converted (for a network drive)
+        var fatRisk = false      // whether it may come out too big for the FAT32 card it's saved to
         if !alreadyThere {
             let need = Converter.spaceNeeded(for: src, patched: patch != nil)
             // A patched game also needs a temporary patched copy of the track it changes.
             let temp = need.temp + (patch == nil ? 0 : need.output)
             if let p = DiskSpace.problem(needs: need.output, at: outDir) { return fail(p) }
             if let p = DiskSpace.problem(needs: temp, at: fm.temporaryDirectory) { return fail(p + " for temporary files") }
-            hereNeeds = temp + (DiskSpace.isNetwork(outDir) ? need.output : 0)
+            // A game that may come out over 4.29 GB is made on this Mac first when it's saved to a FAT32 card,
+            // and goes there only if it fits.
+            fatRisk = need.output >= DiskSpace.fatLimit && DiskSpace.isFAT(outDir)
+            hereNeeds = temp + (DiskSpace.isNetwork(outDir) || fatRisk ? need.output : 0)
         }
 
         // A game on a network drive is copied to this Mac and converted here, and its CHD made here and copied
@@ -784,7 +788,7 @@ final class Converter: ObservableObject {
             case .failure(let e): return fail(e.message)
             }
             if cancelRequested { return fail("Cancelled") }
-            if DiskSpace.isNetwork(outDir) {
+            if DiskSpace.isNetwork(outDir) || fatRisk {
                 if DiskSpace.problem(needs: hereNeeds, at: fm.temporaryDirectory) == nil {
                     stage = here.appendingPathComponent("made", isDirectory: true)
                     try? fm.createDirectory(at: stage!, withIntermediateDirectories: true)
@@ -1168,8 +1172,10 @@ final class Converter: ObservableObject {
                     jobFraction(disc: n, discProgress: $0 * (1 - verifyShare))
                 }
                 if s2 != 0 || cancelRequested {
+                    let full = !cancelRequested && DiskSpace.reachedFATLimit(work, said: s2 == Converter.tooLargeStatus)
                     try? fm.removeItem(at: work)
-                    fail(cancelRequested ? "Cancelled" : Converter.chdmanFailure(s2)); return nil
+                    fail(cancelRequested ? "Cancelled" : full ? DiskSpace.fatMessage(out.lastPathComponent, size: nil, at: outDir)
+                         : Converter.chdmanFailure(s2)); return nil
                 }
                 result.made.append(out)
                 // A PBP's size is shared between its discs; a CUE/GDI/ISO counts its own track files.
@@ -1202,6 +1208,11 @@ final class Converter: ObservableObject {
                 append("  verified \(out.lastPathComponent)")
             }
             if wroteThisDisc && work != out {
+                let made = totalSize([work])
+                if made >= DiskSpace.fatLimit, DiskSpace.isFAT(outDir) {
+                    try? fm.removeItem(at: work)
+                    fail(DiskSpace.fatMessage(out.lastPathComponent, size: made, at: outDir)); return nil
+                }
                 if let err = await putInPlace(work, at: out, id: id) { fail(err); return nil }
                 append("  copied \(out.lastPathComponent) to \(DiskSpace.volumeName(out))")
             }
@@ -1535,6 +1546,8 @@ final class Converter: ObservableObject {
     /// `fraction` maps the tool's 0…1 progress onto the whole job's 0…1 for the batch bar.
     /// Returned by runChdman when chdman stopped making progress and was stopped.
     nonisolated static let stalledStatus: Int32 = -2
+    /// What runChdman returns when chdman stopped because the file it was writing couldn't grow (FAT32's 4 GB).
+    nonisolated static let tooLargeStatus: Int32 = -3
     /// How long chdman may go without its percentage moving. Its counter steps every 0.1%, which
     /// even a 9 GB DVD on a slow drive passes in seconds; chdman can hang forever verifying a damaged CHD.
     static var stallTimeout: TimeInterval = Double(ProcessInfo.processInfo.environment["CONVERTERATOR_STALL_SECONDS"] ?? "") ?? 180   // (the tests shorten it)
@@ -1543,6 +1556,7 @@ final class Converter: ObservableObject {
     static func chdmanFailure(_ status: Int32) -> String {
         status == stalledStatus
             ? "chdman stopped responding (no progress for \(Int(stallTimeout / 60)) minutes) — the file may be damaged"
+            : status == tooLargeStatus ? "chdman couldn't write a file that big there (“File too large”) — see log"
             : "chdman failed (exit \(status)) — see log"
     }
 
@@ -1551,7 +1565,7 @@ final class Converter: ObservableObject {
         update(id) { $0.detail = label + "…"; $0.progress = 0; $0.fraction = fraction(0) }
         var lastPct = -1.0
         var lastChange = Date()
-        var stalled = false
+        var stalled = false, tooLarge = false
         let watchdog = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(min(5, Converter.stallTimeout / 2)))
@@ -1575,10 +1589,11 @@ final class Converter: ObservableObject {
                     $0.detail = "\(label) — \(Int(pct))%"
                 }
             } else {
+                if DiskSpace.saysTooLarge(line) { tooLarge = true }
                 self?.append("  [chdman] \(line)")
             }
         }
-        return stalled ? Converter.stalledStatus : status
+        return stalled ? Converter.stalledStatus : tooLarge && status != 0 ? Converter.tooLargeStatus : status
     }
 
     /// Unpacks a CHD into `dir` the way Redump lists discs (one .bin per track, or an .iso), named like the
@@ -1673,6 +1688,10 @@ final class Converter: ObservableObject {
             return
         }
 
+        // An ISO is as big as the disc, so from 4.29 GB it can't go on a FAT32 card. (A CD's tracks never are.)
+        if command == "extractdvd", logical >= DiskSpace.fatLimit, DiskSpace.isFAT(outDir) {
+            return fail(DiskSpace.fatMessage(out.lastPathComponent, size: logical, at: outDir))
+        }
         if let p = DiskSpace.problem(needs: logical, at: outDir) { return fail(p) }
         var args = [command, "-i", src.path, "-o", out.path]
         if overwrite { args.append("-f") }
@@ -1680,7 +1699,9 @@ final class Converter: ObservableObject {
         // What was written: the .cue/.gdi plus the track files it lists, or the .iso.
         let written = fm.fileExists(atPath: out.path) ? Converter.sourceFiles(for: out) : []
         if s1 != 0 || cancelRequested {
+            let full = !cancelRequested && command == "extractdvd" && DiskSpace.reachedFATLimit(out, said: s1 == Converter.tooLargeStatus)
             for f in written { try? fm.removeItem(at: f) }
+            if full { return fail(DiskSpace.fatMessage(out.lastPathComponent, size: nil, at: outDir)) }
             if command == "extractcd" && out.pathExtension == "cue" {
                 try? fm.removeItem(at: out.deletingPathExtension().appendingPathExtension("bin"))
             }
@@ -1729,7 +1750,12 @@ final class Converter: ObservableObject {
             update(id) { $0.state = .done; $0.detail = "\(out.lastPathComponent) · already existed"; $0.timed = false }
             return
         }
-        if let p = DiskSpace.problem(needs: totalSize([src]) * 4, at: outDir) { return fail(p) }   // GameCube 1.4 GB, Wii up to 8.5 GB
+        // The header says how big the disc is: a Wii disc (4.7 or 8.5 GB) can't go on a FAT32 card as an ISO.
+        let discSize = Converter.dolphinDiscSize(src)
+        if let discSize, discSize >= DiskSpace.fatLimit, DiskSpace.isFAT(outDir) {
+            return fail(DiskSpace.fatMessage(out.lastPathComponent, size: discSize, at: outDir))
+        }
+        if let p = DiskSpace.problem(needs: discSize ?? totalSize([src]) * 4, at: outDir) { return fail(p) }   // GameCube 1.4 GB, Wii up to 8.5 GB
         if let err = await dolphinConvert(src, to: out, rvz: false) { return fail(err) }
         var summary = "\(out.lastPathComponent) · \(formatBytes(totalSize([out])))"
         if trashSources {
