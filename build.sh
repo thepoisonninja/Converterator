@@ -145,6 +145,15 @@ done
 lipo -create build/Converterator-arm64 build/Converterator-x86_64 \
   -output "$APP/Contents/MacOS/Converterator"
 
+# The converterator command, universal too, inside the app: it uses the app's bundled tools, is signed and
+# notarized with it, and the Homebrew cask links it onto the PATH. (Named -cli because the disk ignores case
+# and the app's own executable is Converterator.)
+for ARCH in arm64 x86_64; do
+  swiftc -parse-as-library -swift-version 5 -O -wmo -module-name converterator \
+    -target "$ARCH-apple-macos14" Sources/Core/*.swift Sources/CLI/*.swift -o "build/converterator-$ARCH"
+done
+lipo -create build/converterator-arm64 build/converterator-x86_64 -output "$APP/Contents/MacOS/converterator-cli"
+
 # Shortcuts actions (App Intents): Metadata.appintents in Resources, from the compiler's output above.
 printf '%s\n' "$PWD"/Sources/Core/*.swift "$PWD"/Sources/Mac/*.swift > build/sources.txt
 echo "$PWD/build/Converterator-arm64.swiftconstvalues" > build/constvalues.txt
@@ -239,9 +248,11 @@ if [[ -n "${SIGN_IDENTITY:-}" ]]; then
   for tool in chdman xdelta3 dolphin-tool 7zz maxcso; do
     codesign --force --timestamp --options runtime --sign "$SIGN_IDENTITY" "$APP/Contents/Resources/$tool/$tool"
   done
+  codesign --force --timestamp --options runtime --sign "$SIGN_IDENTITY" "$APP/Contents/MacOS/converterator-cli"
   codesign --force --timestamp --options runtime --sign "$SIGN_IDENTITY" "$APP"
   echo "Signed with: $SIGN_IDENTITY"
 else
+  codesign --force --sign - "$APP/Contents/MacOS/converterator-cli"
   codesign --force --sign - "$APP"   # ad-hoc: fine for your own Mac, not for distribution
 fi
 rm -rf build

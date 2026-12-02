@@ -164,13 +164,29 @@ final class Converter: ObservableObject {
         #endif
     }()
 
+    /// Where the app's bundled tools are: its Resources folder, for the app and for the converterator command
+    /// inside it (Contents/MacOS/converterator-cli), even when that's run through a symlink, as Homebrew
+    /// installs it (Bundle.main is then the symlink's folder, not the app).
+    nonisolated static let bundledToolFolders: [URL] = {
+        var folders: [URL] = []
+        if let res = Bundle.main.resourceURL { folders.append(res) }
+        if let exe = Bundle.main.executableURL?.resolvingSymlinksInPath() {
+            let macOS = exe.deletingLastPathComponent()
+            if macOS.lastPathComponent == "MacOS", macOS.deletingLastPathComponent().lastPathComponent == "Contents" {
+                let res = macOS.deletingLastPathComponent().appendingPathComponent("Resources")
+                if !folders.contains(where: { $0.standardizedFileURL == res.standardizedFileURL }) { folders.append(res) }
+            }
+        }
+        return folders
+    }()
+
     nonisolated static func findTool(_ name: String) -> URL? {
         var candidates: [String] = []
         // The tests point this at the tools build.sh downloaded into vendor/.
         if let dirs = ProcessInfo.processInfo.environment["CONVERTERATOR_TOOLS_DIRS"] {
             candidates += dirs.split(separator: ":").map { "\($0)/\(name)" }
         }
-        if let res = Bundle.main.resourceURL {
+        for res in bundledToolFolders {
             // Universal builds bundle one copy per architecture, e.g. psxpackager/psxpackager-x86_64.
             candidates.append(res.appendingPathComponent("psxpackager/\(name)-\(arch)").path)
             candidates.append(res.appendingPathComponent("psxpackager/\(name)").path)
