@@ -1,9 +1,17 @@
 // Converterator — Redump: DAT parsing, hashing and matching dumps, and downloading DATs from redump.org.
-import SwiftUI
-import AppKit
-import UniformTypeIdentifiers
-import UserNotifications
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
+#if canImport(Combine)
+import Combine
+#endif
+#if canImport(CryptoKit)
 import CryptoKit
+#endif
 
 // MARK: - Redump
 
@@ -327,7 +335,7 @@ final class RedumpDB: ObservableObject {
             let tmp = fm.temporaryDirectory.appendingPathComponent("converterator-dat-\(UUID().uuidString)")
             defer { try? fm.removeItem(at: tmp) }
             guard (try? fm.createDirectory(at: tmp, withIntermediateDirectories: true)) != nil,
-                  UpdateChecker.runTool("/usr/bin/ditto", ["-x", "-k", url.path, tmp.path]) == 0 else { return nil }
+                  Platform.unzip(url, into: tmp) else { return nil }
             let dats = (fm.enumerator(at: tmp, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
                 .filter { ["dat", "xml"].contains($0.pathExtension.lowercased()) }
             var merged = RedumpIndex(), any = false

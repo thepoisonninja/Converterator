@@ -1,9 +1,8 @@
 // Converterator — The conversion queue: adding files, running PSXPackager and chdman, archives, ISO type, track files.
-import SwiftUI
-import AppKit
-import UniformTypeIdentifiers
-import UserNotifications
-import CryptoKit
+import Foundation
+#if canImport(Combine)
+import Combine
+#endif
 
 @MainActor
 final class Converter: ObservableObject {
@@ -181,6 +180,12 @@ final class Converter: ObservableObject {
         }
         candidates += ["/opt/homebrew/bin/\(name)", "/usr/local/bin/\(name)",
                        NSHomeDirectory() + "/bin/\(name)", NSHomeDirectory() + "/.local/bin/\(name)"]
+        #if os(Linux)
+        // Linux: wherever the PATH says (chdman comes with the mame-tools package, in /usr/bin), and next to this program.
+        candidates += (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin").split(separator: ":").map { "\($0)/\(name)" }
+        candidates += ["/usr/bin/\(name)", "/usr/games/\(name)",
+                       URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent(name).path]
+        #endif
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
             .map { URL(fileURLWithPath: $0) }
     }
@@ -450,10 +455,13 @@ final class Converter: ObservableObject {
     }
 
     nonisolated static var queueFile: URL { AppPaths.dataDir.appendingPathComponent("queue.json") }
+    /// Off for the command-line tool: it neither picks up the app's saved list nor replaces it.
+    nonisolated(unsafe) static var keepsQueue = true
     private var savedSignature = ""
 
     /// Saves the list whenever a file is added, removed, or changes state (not on every progress tick).
     private func saveQueueIfChanged() {
+        guard Converter.keepsQueue else { return }
         let signature = jobs.map { "\($0.id)\($0.state)\($0.patch?.path ?? "")\($0.morePatches.count)" }.joined(separator: ",")
         guard signature != savedSignature else { return }
         savedSignature = signature
@@ -489,6 +497,7 @@ final class Converter: ObservableObject {
     }
 
     private func restoreQueue() {
+        guard Converter.keepsQueue else { return }
         let restored = Converter.loadQueue(from: Converter.queueFile)
         guard !restored.isEmpty else { return }
         jobs = restored
@@ -549,11 +558,18 @@ final class Converter: ObservableObject {
         if seconds < 60 { return "\(max(Int(seconds.rounded()), 1)) second\(Int(seconds.rounded()) == 1 ? "" : "s")" }
         // Round to the nearest minute so the estimate doesn't flicker every second.
         let rounded = (seconds / 60).rounded() * 60
+        #if os(Linux)
+        // (Linux's Foundation has no DateComponentsFormatter: the same words, in English)
+        let minutes = Int(rounded) / 60, h = minutes / 60, m = minutes % 60
+        func unit(_ n: Int, _ s: String) -> String { "\(n) \(s)\(n == 1 ? "" : "s")" }
+        return h == 0 ? unit(m, "minute") : m == 0 ? unit(h, "hour") : unit(h, "hour") + ", " + unit(m, "minute")
+        #else
         let f = DateComponentsFormatter()
         f.unitsStyle = .full
         f.allowedUnits = rounded >= 3600 ? [.hour, .minute] : [.minute]
         f.maximumUnitCount = 2
         return f.string(from: rounded) ?? ""
+        #endif
     }
     var batchDoneCount: Int { batchJobs.filter { $0.state == .done }.count }
     var batchFailedCount: Int { batchJobs.filter { $0.state == .failed }.count }
@@ -576,6 +592,7 @@ final class Converter: ObservableObject {
     }
 
     func append(_ s: String) {
+        Hooks.log(s)
         log += s + "\n"
         if log.count > 200_000 { log = String(log.suffix(150_000)) }
     }
@@ -588,7 +605,7 @@ final class Converter: ObservableObject {
             return
         }
         cancelRequested = true
-        currentProcess?.terminate()
+        currentProcess?.stop()
     }
 
     /// Pauses the batch after the current file, or right away (`now`), in which case the current file
@@ -596,7 +613,7 @@ final class Converter: ObservableObject {
     func pause(now: Bool = false) {
         guard isRunning else { return }
         pauseRequested = true
-        if now { pauseNow = true; cancelRequested = true; currentProcess?.terminate() }
+        if now { pauseNow = true; cancelRequested = true; currentProcess?.stop() }
     }
 
     // MARK: Conversion
@@ -627,9 +644,11 @@ final class Converter: ObservableObject {
         pauseRequested = false
         pauseNow = false
         // Stop the Mac from idle-sleeping mid-batch. The display can still sleep; closing a laptop lid still sleeps.
+        #if os(macOS)
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled], reason: "Converting disc images")
-        Notifier.requestPermission()
+        #endif
+        Hooks.batchStarting()
         Task {
             var last: UUID?
             while !cancelRequested && !pauseRequested, let i = jobs.firstIndex(where: { $0.state == .queued }) {
@@ -641,7 +660,9 @@ final class Converter: ObservableObject {
                 if let id = last, let j = jobs.first(where: { $0.id == id }) { recordStats(j) }
             }
             isRunning = false
+            #if os(macOS)
             if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil }
+            #endif
             if pauseNow, let last {
                 // Paused mid-file: put it back to be done again from the start.
                 update(last) { $0.state = .queued; $0.detail = "Waiting"; $0.progress = nil; $0.fraction = 0; $0.timed = true }
@@ -658,7 +679,7 @@ final class Converter: ObservableObject {
             await writePlaylists()
             append(cancelRequested ? "— Cancelled —" : "— All done —")
             if !cancelRequested {
-                Notifier.batchFinished(counts: batchCountsText, saved: batchSavedText, failed: batchFailedCount > 0)
+                Hooks.batchFinished(batchCountsText, batchSavedText, batchFailedCount > 0)
             }
         }
     }
@@ -913,7 +934,7 @@ final class Converter: ObservableObject {
                 var trashed = 0
                 // An archive goes to the Trash as a whole (every part of it); its unpacked copy is temporary anyway.
                 for f in Converter.sourceFiles(for: src) + Converter.companionFiles(for: src) {
-                    do { try fm.trashItem(at: f, resultingItemURL: nil); trashed += 1 }
+                    do { try Platform.trash(f); trashed += 1 }
                     catch { append("  couldn't move \(f.lastPathComponent) to Trash: \(error.localizedDescription)") }
                 }
                 append("  moved \(trashed) source file\(trashed == 1 ? "" : "s") to Trash")
@@ -1252,8 +1273,8 @@ final class Converter: ObservableObject {
         do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
         catch { return "Can't create temporary folder: \(error.localizedDescription)" }
         let exe: URL, args: [String]
-        if src.pathExtension.lowercased() == "zip" {
-            exe = URL(fileURLWithPath: "/usr/bin/ditto"); args = ["-x", "-k", src.path, dir.path]
+        if src.pathExtension.lowercased() == "zip", let unzip = Platform.unzipCommand(src, into: dir) {
+            exe = unzip.exe; args = unzip.args
         } else {
             guard let sz = sevenZip else { return "7-Zip is missing from the app, so .7z and .rar files can't be unpacked" }
             exe = sz; args = ["x", "-y", "-bd", "-p-", "-o" + dir.path, src.path]   // (-p-: never wait for a password)
@@ -1529,7 +1550,7 @@ final class Converter: ObservableObject {
     nonisolated static let tooLargeStatus: Int32 = -3
     /// How long chdman may go without its percentage moving. Its counter steps every 0.1%, which
     /// even a 9 GB DVD on a slow drive passes in seconds; chdman can hang forever verifying a damaged CHD.
-    static var stallTimeout: TimeInterval = 180
+    static var stallTimeout: TimeInterval = Double(ProcessInfo.processInfo.environment["CONVERTERATOR_STALL_SECONDS"] ?? "") ?? 180   // (the tests shorten it)
 
     /// The failure text for a chdman exit status.
     static func chdmanFailure(_ status: Int32) -> String {
@@ -1552,7 +1573,7 @@ final class Converter: ObservableObject {
                 if Date().timeIntervalSince(lastChange) > Converter.stallTimeout {
                     stalled = true
                     self?.append("  chdman made no progress for \(Int(Converter.stallTimeout)) seconds; stopping it.")
-                    self?.currentProcess?.terminate()
+                    self?.currentProcess?.stop()
                     break
                 }
             }
@@ -1699,7 +1720,7 @@ final class Converter: ObservableObject {
 
         if trashSources {
             if size > 0 {
-                do { try fm.trashItem(at: src, resultingItemURL: nil); append("  moved \(src.lastPathComponent) to Trash"); summary += " · CHD moved to Trash" }
+                do { try Platform.trash(src); append("  moved \(src.lastPathComponent) to Trash"); summary += " · CHD moved to Trash" }
                 catch { append("  couldn't move \(src.lastPathComponent) to Trash: \(error.localizedDescription)") }
             } else {
                 append("  Kept the CHD: the extracted files look empty.")
@@ -1738,7 +1759,7 @@ final class Converter: ObservableObject {
         if let err = await dolphinConvert(src, to: out, rvz: false) { return fail(err) }
         var summary = "\(out.lastPathComponent) · \(formatBytes(totalSize([out])))"
         if trashSources {
-            do { try fm.trashItem(at: src, resultingItemURL: nil); summary += " · RVZ moved to Trash" } catch {}
+            do { try Platform.trash(src); summary += " · RVZ moved to Trash" } catch {}
         }
         update(id) { $0.state = .done; $0.detail = summary; $0.progress = nil; $0.bytesIn = job.weight; $0.bytesOut = totalSize([out]) }
         append("✓ \(summary)")

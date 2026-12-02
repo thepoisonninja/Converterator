@@ -4,6 +4,9 @@
 // set with the PlayStation DAT and puts the right one next to each CHD. A CloneCD image's .sub holds the
 // subchannel data itself, so a .sbi can be made from it.
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 enum LibCrypt {
     /// Redump's .sbi files, unpacked: `<Redump game name>.sbi`.
@@ -59,7 +62,7 @@ enum LibCrypt {
         let unpacked = fm.temporaryDirectory.appendingPathComponent("converterator-sbi-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: unpacked) }
         try fm.createDirectory(at: unpacked, withIntermediateDirectories: true)
-        guard UpdateChecker.runTool("/usr/bin/ditto", ["-x", "-k", zip.path, unpacked.path]) == 0 else { throw URLError(.cannotParseResponse) }
+        guard Platform.unzip(zip, into: unpacked) else { throw URLError(.cannotParseResponse) }
         let files = (fm.enumerator(at: unpacked, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
             .filter { $0.pathExtension.lowercased() == "sbi" && isSBI($0) }
         guard !files.isEmpty else { throw URLError(.cannotParseResponse) }

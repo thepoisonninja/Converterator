@@ -140,13 +140,13 @@ for ARCH in arm64 x86_64; do
     -target "$ARCH-apple-macos14" \
     -emit-const-values-path "build/Converterator-$ARCH.swiftconstvalues" \
     -Xfrontend -const-gather-protocols-file -Xfrontend build/intent-protocols.json \
-    Sources/*.swift -o "build/Converterator-$ARCH"
+    Sources/Core/*.swift Sources/Mac/*.swift -o "build/Converterator-$ARCH"
 done
 lipo -create build/Converterator-arm64 build/Converterator-x86_64 \
   -output "$APP/Contents/MacOS/Converterator"
 
 # Shortcuts actions (App Intents): Metadata.appintents in Resources, from the compiler's output above.
-printf '%s\n' "$PWD"/Sources/*.swift > build/sources.txt
+printf '%s\n' "$PWD"/Sources/Core/*.swift "$PWD"/Sources/Mac/*.swift > build/sources.txt
 echo "$PWD/build/Converterator-arm64.swiftconstvalues" > build/constvalues.txt
 xcrun appintentsmetadataprocessor --output "$APP/Contents/Resources" \
   --toolchain-dir "$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain" --module-name Converterator \

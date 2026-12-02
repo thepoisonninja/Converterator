@@ -255,7 +255,7 @@ enum DiscImages {
         for (k, t) in tracks.enumerated() {
             let l = layout(tracks, k)
             lines.append("FILE \"\(trackName(t.number))\" BINARY")
-            lines.append(String(format: "  TRACK %02d %@", t.number, t.cueMode))
+            lines.append("  TRACK " + String(format: "%02d", t.number) + " " + t.cueMode)
             if l.pregap > 0 { lines.append("    PREGAP \(msf(l.pregap))") }
             if l.index0 > 0 { lines.append("    INDEX 00 00:00:00") }
             lines.append("    INDEX 01 \(msf(l.index0))")

@@ -8,9 +8,7 @@ extension DiskSpace {
     /// Whether a folder is on a network drive (SMB, AFP, NFS, WebDAV) rather than a disk of this Mac's.
     nonisolated static func isNetwork(_ url: URL) -> Bool {
         if let networkOverride { return networkOverride(url) }
-        var st = statfs()
-        guard statfs(existing(url).path, &st) == 0 else { return false }
-        return st.f_flags & UInt32(MNT_LOCAL) == 0
+        return fileSystem(url).map { !$0.local } ?? false
     }
     /// Lets the tests pretend a folder is on a network drive.
     nonisolated(unsafe) static var networkOverride: (@Sendable (URL) -> Bool)?
