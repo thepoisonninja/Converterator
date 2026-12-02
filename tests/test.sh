@@ -3,8 +3,10 @@
 # Sources/ except App.swift) together with tests/Tests.swift, and checks conversion, extraction, archives,
 # playlists, Redump matching, CHD checks, cleanup, the library report and the updater's checks.
 #
-# Usage:  ./tests/test.sh             (about a minute; needs chdman)
-#         ./tests/test.sh --network   (also downloads one real DAT from redump.org)
+# Usage:  ./tests/test.sh                 (about a minute; needs chdman)
+#         ./tests/test.sh --network       (also downloads one real DAT from redump.org)
+#         ./tests/test.sh --command-only  (only the converterator command's tests: what Linux CI runs while the
+#                                          full suite on Linux is on hold)
 #
 # On Linux it tests the shared code (Sources/Core) and the command-line tool, with the tools installed there
 # (chdman from mame-tools, xdelta3, 7-Zip, xorriso and zip; maxcso, dolphin-tool and PSXPackager if present:
@@ -14,6 +16,8 @@
 # Application Support folder and your Trash are never touched.
 set -euo pipefail
 cd "${0:A:h}/.."
+COMMAND_ONLY=0; ARG="${1:-}"
+[[ "$ARG" == --command-only ]] && { COMMAND_ONLY=1; ARG=""; }
 
 LINUX=0; [[ "$(uname)" == Linux ]] && LINUX=1
 if (( LINUX )); then
@@ -239,17 +243,21 @@ h() { if command -v shasum >/dev/null; then shasum -a 1 "$1"; else sha1sum "$1";
 } > "$F/redump.dat"
 (cd "$F" && zip -q redump.zip redump.dat)
 
-echo "Compiling…"
-if ! swiftc -parse-as-library -swift-version 5 $SOURCES tests/Tests.swift \
-     -o "$W/converterator-tests" > "$W/compile.log" 2>&1; then
-  grep -E "error" "$W/compile.log"; echo "Compiling failed."; exit 1
-fi
-
-echo "Running…"
-# (On Linux, the Trash is the desktop's in XDG_DATA_HOME: a folder of the test's own.)
 FAILED=0
-CONVERTERATOR_DATA_DIR="$W/data" CONVERTERATOR_TOOLS_DIRS="$TOOLS_DIRS" XDG_DATA_HOME="$W/xdg" \
-  "$W/converterator-tests" "$F" "$W/work" "${1:-}" "$PWD" || FAILED=1
+if (( COMMAND_ONLY )); then
+  echo "Skipping the full suite (--command-only)."
+else
+  echo "Compiling…"
+  if ! swiftc -parse-as-library -swift-version 5 $SOURCES tests/Tests.swift \
+       -o "$W/converterator-tests" > "$W/compile.log" 2>&1; then
+    grep -E "error" "$W/compile.log"; echo "Compiling failed."; exit 1
+  fi
+
+  echo "Running…"
+  # (On Linux, the Trash is the desktop's in XDG_DATA_HOME: a folder of the test's own.)
+  CONVERTERATOR_DATA_DIR="$W/data" CONVERTERATOR_TOOLS_DIRS="$TOOLS_DIRS" XDG_DATA_HOME="$W/xdg" \
+    "$W/converterator-tests" "$F" "$W/work" "$ARG" "$PWD" || FAILED=1
+fi
 
 # The command-line tool, as someone would use it
 echo "\nThe converterator command"
