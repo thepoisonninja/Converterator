@@ -30,7 +30,7 @@ Or download `Converterator.zip` from the [latest release](https://github.com/the
 | Input | Output |
 |---|---|
 | `.cue`/`.bin`, `.gdi`, `.iso` | CHD (CD or DVD type, see below) |
-| `.pbp` (PS1 Classics) | CHD, one per disc, unpacked with PSXPackager first |
+| `.pbp` (PlayStation games packed for a PSP) | CHD, one per disc, unpacked with PSXPackager first. Not encrypted ones, as PlayStation Store games are: PSXPackager can't read those, so they're turned down, saying so |
 | `.ecm` | Expanded back to `.bin` (error-correction data recomputed and checked), then CHD |
 | CloneCD `.ccd`/`.img`, Alcohol `.mds`/`.mdf`, DiscJuggler `.cdi` | CHD, rewritten as BIN/CUE first so the Redump check works. Multi-session Alcohol and DiscJuggler images keep each track at its address |
 | Nero `.nrg` (5.5 and later), cdrdao `.toc` | CHD, read by chdman directly (not checked against Redump) |

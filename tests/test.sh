@@ -290,6 +290,18 @@ t "checking without Redump DATs says how to get them (exit 3)" '"$C" check "$CL/
 t "a mistake in the command exits with 2" '"$C" convert --nonsense "$CL"; [[ $? == 2 ]]'
 t "a missing file is a mistake too" '"$C" convert "$CL/nothing.cue"; [[ $? == 2 ]]'
 t "lists its tools" '"$C" tools > "$W/cli4.txt"; grep -q "^chdman .*/chdman" "$W/cli4.txt"'
+# A failing tool: what it complained of, not "see log" (the app's window has a log; the command doesn't).
+mkdir -p "$CL/bad"; head -c 235200 /dev/zero > "$CL/bad/Mission Failed.bin"
+printf 'FILE "Mission Failed.bin" BINARY\n  TRACK 01 NONSENSE/2352\n    INDEX 01 00:00:00\n' > "$CL/bad/Mission Failed.cue"
+t "a tool's failure is given in its own words, not “see log”" '! "$C" convert "$CL/bad/Mission Failed.cue" > "$W/cli5.txt"; grep -q "^✗ Mission Failed.cue: chdman failed (exit [0-9]*), saying “.*track type" "$W/cli5.txt" && ! grep -q "see log" "$W/cli5.txt"'
+# An encrypted PBP (as PlayStation Store games are): DATA.PSAR's disc header is a PGD.
+/usr/bin/python3 -I - "$CL/bad/Store Game.PBP" <<'PY'
+import sys, struct
+b = bytearray(0x1500); b[0:8] = b"\0PBP\0\0\1\0"; b[8:40] = struct.pack("<8I", *([0x28] * 7 + [0x100]))
+b[0x100:0x10C] = b"PSISOIMG0000"; b[0x500:0x508] = b"\0PGD\1\0\0\0"
+open(sys.argv[1], "wb").write(b)
+PY
+t "an encrypted PBP is turned down, saying why" '! "$C" convert "$CL/bad/Store Game.PBP" > "$W/cli6.txt"; grep -q "^✗ Store Game.PBP: It.s encrypted" "$W/cli6.txt"'
 if (( ! LINUX )); then
   # Inside an app (as it ships, in Converterator.app) it would share the app's preferences: it must keep its own.
   B="$W/App.app/Contents"; mkdir -p "$B/MacOS"; cp "$W/converterator" "$B/MacOS/converterator-cli"

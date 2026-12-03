@@ -287,6 +287,9 @@ final class Converter: ObservableObject {
             // Flag a .cue/.gdi with missing tracks now, rather than partway through a batch.
             let missing = Converter.missingTracks(for: url)
             if !missing.isEmpty { job.state = .failed; job.detail = Converter.describeMissing(missing); job.timed = false }
+            else if url.pathExtension.lowercased() == "pbp", Converter.pbpIsEncrypted(url) {
+                job.state = .failed; job.detail = Converter.encryptedPBP; job.timed = false
+            }
             // A patch next to it with the same name (Game.xdelta beside Game.cue) is used automatically.
             if !job.isCHD, let p = Patcher.findPatch(for: url) { job.patch = p }
             return job
@@ -988,6 +991,8 @@ final class Converter: ObservableObject {
         // Catch a .cue/.gdi whose track files are missing before chdman gets halfway.
         let missing = Converter.missingTracks(for: src)
         if !missing.isEmpty { fail(Converter.describeMissing(missing)); return nil }
+        // And an encrypted PBP before PSXPackager says only "Invalid TOC!" (a PBP from an archive gets here unchecked).
+        if isPBP, Converter.pbpIsEncrypted(src) { fail(Converter.encryptedPBP); return nil }
 
         // Optional: compare the track files with Redump's list of known good dumps. PBPs are a
         // repackaged format, so their contents never match Redump and aren't checked.
@@ -1510,6 +1515,63 @@ final class Converter: ObservableObject {
             !fm.fileExists(atPath: dir.appendingPathComponent($0).path)
                 && !fm.fileExists(atPath: dir.appendingPathComponent($0 + ".ecm").path)   // ECM-compressed: expanded when converting
         }
+    }
+
+    // MARK: Encrypted PBPs
+
+    nonisolated static let encryptedPBP = "It's encrypted, as PlayStation Store games are, and PSXPackager can only read PBPs that aren't"
+
+    /// Whether a PBP's game is encrypted, as PlayStation Store games are. PSXPackager can't read those: it says
+    /// "Invalid TOC!", then crashes. Each disc image in a PBP's DATA.PSAR ("PSISOIMG0000") has its header 0x400 in,
+    /// and in an encrypted one that header is a PGD (Sony's encrypted container), starting "\0PGD". A multi-disc
+    /// PBP ("PSTITLEIMG000000") lists where its discs start at 0x200, up to five.
+    nonisolated static func pbpIsEncrypted(_ pbp: URL) -> Bool {
+        guard let h = try? FileHandle(forReadingFrom: pbp) else { return false }
+        defer { try? h.close() }
+        func read(_ offset: UInt64, _ count: Int) -> [UInt8]? {
+            guard (try? h.seek(toOffset: offset)) != nil, let d = try? h.read(upToCount: count), d.count == count else { return nil }
+            return [UInt8](d)
+        }
+        func u32(_ b: [UInt8], _ at: Int) -> UInt64 { (0..<4).reduce(0) { $0 | UInt64(b[at + $1]) << (8 * $1) } }
+        guard let header = read(0, 40), header.prefix(4) == [0, 0x50, 0x42, 0x50] else { return false }   // "\0PBP"
+        let psar = u32(header, 36)
+        guard let magic = read(psar, 16) else { return false }
+        var discs: [UInt64] = []
+        if Array(magic.prefix(12)) == Array("PSISOIMG0000".utf8) {
+            discs = [psar]
+        } else if magic == Array("PSTITLEIMG000000".utf8), let table = read(psar + 0x200, 20) {
+            discs = (0..<5).map { u32(table, $0 * 4) }.filter { $0 != 0 }.map { psar + $0 }
+        }
+        return discs.contains { read($0 + 0x400, 4) == [0, 0x50, 0x47, 0x44] }   // "\0PGD"
+    }
+
+    // MARK: What a tool said
+
+    /// What went wrong, in a tool's own words: the first of its lines that complains ("Invalid TOC!",
+    /// "Error: file already exists") rather than saying what it's doing, at most 200 characters. The game's name is
+    /// left out of the search (a game called "Mission Failed" isn't a complaint), and so are warnings.
+    nonisolated static func complaint(in toolLines: [String], game: String) -> String? {
+        let words = ["error", "invalid", "fail", "can't", "cannot", "couldn't", "could not", "unable", "missing", "unsupported",
+                     "corrupt", "overflow", "exception", "not found", "no such"]
+        let name = game.lowercased()
+        let found = toolLines.lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { line in
+            var lower = line.lowercased()
+            if !name.isEmpty { lower = lower.replacingOccurrences(of: name, with: "") }
+            return !lower.hasPrefix("warning") && words.contains { lower.contains($0) }
+        }
+        return found.map { $0.count > 200 ? $0.prefix(200) + "…" : $0 }
+    }
+
+    /// A failure's reason with "— see log" (the app's window has one; the command doesn't) replaced by the tool's
+    /// own complaint from its lines ("  [psxpackager] Invalid TOC!"): "PSXPackager failed (exit 1), saying “Invalid
+    /// TOC!”". Without one, the reason alone (the command prints the tool's last lines just above it).
+    nonisolated static func reason(_ reason: String, toolLines: [String], game: String) -> String {
+        guard let seeLog = reason.range(of: " — see log") else { return reason }
+        var why = reason
+        why.removeSubrange(seeLog)
+        let said = toolLines.map { line in line.range(of: "] ").map { String(line[$0.upperBound...]) } ?? line }
+        if let complaint = complaint(in: said, game: game), !why.contains(complaint) { why += ", saying “\(complaint)”" }
+        return why
     }
 
     /// The SHA-1 of the plain disc image inside a GameCube/Wii file in any of Dolphin's formats (RVZ, WIA, GCZ,

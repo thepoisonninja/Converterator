@@ -1344,6 +1344,67 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             check(misses == 0, "…for conversions too (10 runs)", "\(misses) runs short, last \(seen.count) lines")
         }
 
+        // MARK: Encrypted PBPs, and what tools complain about
+        section("Encrypted PBPs, and the tool's own complaint")
+        do {
+            // A PBP's skeleton: the header, then DATA.PSAR at 0x100 with one disc, or a multi-disc table pointing at two.
+            func pbp(_ name: String, discHeaders: [String]) -> URL {
+                var b = [UInt8](repeating: 0, count: 0x100 + 0x400 + 0x1000 * discHeaders.count)
+                b[0..<4] = [0, 0x50, 0x42, 0x50]; b[4] = 0; b[6] = 1
+                for k in 0..<8 { b[8 + k * 4] = k == 7 ? 0x00 : 0x28; b[9 + k * 4] = k == 7 ? 0x01 : 0 }   // DATA.PSAR at 0x100
+                func put(_ s: [UInt8], at o: Int) { b.replaceSubrange(o..<o + s.count, with: s) }
+                func disc(_ header: String, at o: Int) {
+                    put(Array("PSISOIMG0000".utf8), at: o)
+                    put(header == "PGD" ? [0, 0x50, 0x47, 0x44, 1, 0, 0, 0] : Array(header.utf8), at: o + 0x400)
+                }
+                if discHeaders.count == 1 { disc(discHeaders[0], at: 0x100) }
+                else {
+                    put(Array("PSTITLEIMG000000".utf8), at: 0x100)
+                    for (k, h) in discHeaders.enumerated() {
+                        let rel = 0x400 + 0x1000 * k
+                        put([UInt8(rel & 0xFF), UInt8(rel >> 8 & 0xFF), 0, 0], at: 0x100 + 0x200 + k * 4)
+                        disc(h, at: 0x100 + rel)
+                    }
+                }
+                let u = W.appendingPathComponent("pbp-kinds/\(name).PBP")
+                try? fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? Data(b).write(to: u)
+                return u
+            }
+            let store = pbp("Store Game", discHeaders: ["PGD"]), made = pbp("Made Game", discHeaders: ["SLUS_000.01"])
+            let storeTwo = pbp("Store Two", discHeaders: ["SLUS_000.01", "PGD"]), madeTwo = pbp("Made Two", discHeaders: ["SLUS_000.01", "SLUS_000.02"])
+            check(Converter.pbpIsEncrypted(store) && !Converter.pbpIsEncrypted(made), "an encrypted PBP is told from one made by PSXPackager or popstation")
+            check(Converter.pbpIsEncrypted(storeTwo) && !Converter.pbpIsEncrypted(madeTwo), "…multi-disc ones too")
+            let short = W.appendingPathComponent("pbp-kinds/Short.PBP")
+            try? Data([0, 0x50, 0x42, 0x50, 0, 0]).write(to: short)
+            check(!Converter.pbpIsEncrypted(short) && !Converter.pbpIsEncrypted(F.appendingPathComponent("cd/game.cue")),
+                  "a cut-off PBP, or another file, isn't taken for an encrypted one")
+            c.clearAll(); c.add([store, made])
+            let turned = c.jobs.first { $0.url.lastPathComponent == "Store Game.PBP" }, kept = c.jobs.first { $0.url.lastPathComponent == "Made Game.PBP" }
+            check(turned?.state == .failed && turned?.detail == Converter.encryptedPBP && kept?.state == .queued,
+                  "an encrypted PBP is turned down as it's added, saying why (PSXPackager would say only “Invalid TOC!”)",
+                  "\(turned?.detail ?? "none") / \(String(describing: kept?.state))")
+            c.clearAll()
+
+            // "— see log" (there's no log in the command): the tool's own complaint instead.
+            let chdman = ["  [chdman] chdman - MAME Compressed Hunks of Data (CHD) manager 0.289",
+                          "  [chdman] Error: file already exists", "  [chdman] Fatal error occurred: 1"]
+            check(Converter.reason("chdman failed (exit 1) — see log", toolLines: chdman, game: "Game")
+                  == "chdman failed (exit 1), saying “Error: file already exists”", "a failure says what the tool complained of")
+            check(Converter.reason("PSXPackager failed (exit 1) — see log",
+                                   toolLines: ["  [psxpackager] Processing /games/Armored Core.PBP", "  [psxpackager] Invalid TOC!",
+                                               "  [psxpackager] Arithmetic operation resulted in an overflow."], game: "Armored Core")
+                  == "PSXPackager failed (exit 1), saying “Invalid TOC!”", "…its first complaint")
+            check(Converter.reason("chdman failed (exit 1) — see log",
+                                   toolLines: ["  [chdman] Compressing /games/Mission Failed (Track 1).bin", "  [chdman] Warning: unusual pregap"],
+                                   game: "Mission Failed") == "chdman failed (exit 1)",
+                  "…not the game's own name (“Mission Failed”) or a warning; with nothing to quote, just the reason")
+            check(Converter.reason("Can't find the file", toolLines: chdman, game: "Game") == "Can't find the file",
+                  "a reason without “see log” is left as it is")
+            let long = String(repeating: "x", count: 300)
+            check(Converter.complaint(in: ["Error: " + long], game: "")?.count == 201, "a long complaint is cut to 200 characters")
+        }
+
         // MARK: What differs on Linux
         section("SHA-1, Deflate, LZ4, the Trash and disks (the parts that differ on Linux)")
         do {

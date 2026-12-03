@@ -229,11 +229,18 @@ func convert(_ args: [String]) async throws -> Int32 {
     for j in c.jobs where mine.contains(j.id) && j.state == .failed { print("✗ \(j.url.lastPathComponent): \(j.detail)") }
     // The tools' own lines ("  [chdman] …") only with --verbose, or for a game that fails.
     let verbose = o.flags.contains("verbose")
-    var held: [String] = []
+    // Where the reason says "— see log" (the app's window has one), the tool's own complaint goes in its place.
+    var held: [String] = [], said: [String] = []
     Hooks.log = { line in
+        var line = line
+        if line.hasPrefix("  [") { said.append(line); if said.count > 500 { said.removeFirst(100) } }
         if !verbose && line.hasPrefix("  [") { held.append(line); return }
+        if line.hasPrefix("✗"), let colon = line.range(of: ": ") {
+            let game = Converter.gameName(URL(fileURLWithPath: String(line[line.index(line.startIndex, offsetBy: 2)..<colon.lowerBound])))
+            line = String(line[..<colon.upperBound]) + Converter.reason(String(line[colon.upperBound...]), toolLines: said, game: game)
+        }
         if line.hasPrefix("✗") { lastLines(held).forEach(Status.line) }
-        if line.hasPrefix("▶") || line.hasPrefix("✓") || line.hasPrefix("✗") { held = [] }
+        if line.hasPrefix("▶") || line.hasPrefix("✓") || line.hasPrefix("✗") { held = []; said = [] }
         Status.line(line)
     }
     Interrupt.onInterrupt { c.cancel() }
