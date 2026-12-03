@@ -157,19 +157,19 @@ final class RedumpDB: ObservableObject {
     @Published private(set) var isLoading = false
     @Published var lastError: String?
     /// Check dumps while converting (only when at least one DAT is loaded).
-    @Published var enabled: Bool { didSet { UserDefaults.standard.set(enabled, forKey: "redumpEnabled") } }
+    @Published var enabled: Bool { didSet { AppDefaults.store.set(enabled, forKey: "redumpEnabled") } }
     /// With "Move source files to Trash" on, keep the originals of dumps that don't match.
-    @Published var keepUnmatched: Bool { didSet { UserDefaults.standard.set(keepUnmatched, forKey: "redumpKeepUnmatched") } }
+    @Published var keepUnmatched: Bool { didSet { AppDefaults.store.set(keepUnmatched, forKey: "redumpKeepUnmatched") } }
     /// Name each CHD after the Redump game it matches.
-    @Published var renameToRedump: Bool { didSet { UserDefaults.standard.set(renameToRedump, forKey: "redumpRename") } }
+    @Published var renameToRedump: Bool { didSet { AppDefaults.store.set(renameToRedump, forKey: "redumpRename") } }
     /// Fetch DATs from redump.org when the app opens (at most once a day).
     @Published var autoDownload: Bool {
-        didSet { UserDefaults.standard.set(autoDownload, forKey: "redumpAutoDownload"); if autoDownload { updateFromWeb(force: true) } }
+        didSet { AppDefaults.store.set(autoDownload, forKey: "redumpAutoDownload"); if autoDownload { updateFromWeb(force: true) } }
     }
     /// Which systems to download.
     @Published var systems: Set<String> {
         didSet {
-            UserDefaults.standard.set(Array(systems).sorted(), forKey: "redumpSystems")
+            AppDefaults.store.set(Array(systems).sorted(), forKey: "redumpSystems")
             reload()
             if autoDownload && !systems.subtracting(oldValue).isEmpty { updateFromWeb(force: true) }
         }
@@ -180,20 +180,20 @@ final class RedumpDB: ObservableObject {
     var active: Bool { enabled && !index.isEmpty }
 
     private var paths: [String] {
-        get { UserDefaults.standard.stringArray(forKey: "redumpDATs") ?? [] }
-        set { UserDefaults.standard.set(newValue, forKey: "redumpDATs") }
+        get { AppDefaults.store.stringArray(forKey: "redumpDATs") ?? [] }
+        set { AppDefaults.store.set(newValue, forKey: "redumpDATs") }
     }
     /// slug → the file name redump.org gave the DAT we have, e.g. "Sony - PlayStation - Datfile (10914) (2026-06-15 11-55-46).zip"
     private var downloaded: [String: String] {
-        get { UserDefaults.standard.dictionary(forKey: "redumpDownloaded") as? [String: String] ?? [:] }
-        set { UserDefaults.standard.set(newValue, forKey: "redumpDownloaded") }
+        get { AppDefaults.store.dictionary(forKey: "redumpDownloaded") as? [String: String] ?? [:] }
+        set { AppDefaults.store.set(newValue, forKey: "redumpDownloaded") }
     }
 
     nonisolated static var storage: URL { AppPaths.dataDir.appendingPathComponent("Redump", isDirectory: true) }
     nonisolated static func storedDAT(_ slug: String) -> URL { storage.appendingPathComponent("\(slug).zip") }
 
     init() {
-        let d = UserDefaults.standard
+        let d = AppDefaults.store
         enabled = d.object(forKey: "redumpEnabled") as? Bool ?? true
         keepUnmatched = d.object(forKey: "redumpKeepUnmatched") as? Bool ?? true
         renameToRedump = d.bool(forKey: "redumpRename")
@@ -252,7 +252,7 @@ final class RedumpDB: ObservableObject {
     /// date) hasn't changed. Without `force`, does nothing if it already checked in the last 24 hours.
     func updateFromWeb(force: Bool = false) {
         guard autoDownload, !isDownloading else { return }
-        let last = UserDefaults.standard.object(forKey: "redumpLastCheck") as? Date ?? .distantPast
+        let last = AppDefaults.store.object(forKey: "redumpLastCheck") as? Date ?? .distantPast
         guard force || Date().timeIntervalSince(last) > 24 * 3600 else { return }
         isDownloading = true
         let wanted = systems.sorted()
@@ -277,7 +277,7 @@ final class RedumpDB: ObservableObject {
                 downloadStatus = "Checking LibCrypt files…"
                 do { try await LibCrypt.fetch() } catch { problems.append("LibCrypt files") }
             }
-            UserDefaults.standard.set(Date(), forKey: "redumpLastCheck")
+            AppDefaults.store.set(Date(), forKey: "redumpLastCheck")
             isDownloading = false
             let time = Date().formatted(date: .abbreviated, time: .shortened)
             downloadStatus = problems.isEmpty

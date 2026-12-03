@@ -18,6 +18,15 @@ protocol ObservableObject: AnyObject {}
 enum Insecure { typealias SHA1 = PortableSHA1 }
 #endif
 
+// MARK: - Settings
+
+/// Where settings are kept (Save to, Verify, Redump's systems…): the app's own. The converterator command keeps
+/// its own instead, so running it never changes the app's: inside Converterator.app it would otherwise share the
+/// app's preferences, as a program in an app's bundle does.
+enum AppDefaults {
+    nonisolated(unsafe) static var store: UserDefaults = .standard
+}
+
 // MARK: - Hooks the Mac app fills in
 
 enum Hooks {

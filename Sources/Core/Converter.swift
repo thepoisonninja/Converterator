@@ -18,37 +18,37 @@ final class Converter: ObservableObject {
     /// Files put back in the list from last time (shown once, until dismissed).
     @Published var restoredCount = 0
     @Published var outputDir: URL? {
-        didSet { UserDefaults.standard.set(outputDir?.path, forKey: "outputDir") }
+        didSet { AppDefaults.store.set(outputDir?.path, forKey: "outputDir") }
     }
     @Published var overwrite: Bool {
-        didSet { UserDefaults.standard.set(overwrite, forKey: "overwrite") }
+        didSet { AppDefaults.store.set(overwrite, forKey: "overwrite") }
     }
     @Published var makeM3U: Bool {
-        didSet { UserDefaults.standard.set(makeM3U, forKey: "makeM3U") }
+        didSet { AppDefaults.store.set(makeM3U, forKey: "makeM3U") }
     }
 
     @Published var verify: Bool {
-        didSet { UserDefaults.standard.set(verify, forKey: "verify") }
+        didSet { AppDefaults.store.set(verify, forKey: "verify") }
     }
     /// Start converting straight away when files arrive from Finder's "Convert with Converterator".
     @Published var startFromFinder: Bool {
-        didSet { UserDefaults.standard.set(startFromFinder, forKey: "startFromFinder") }
+        didSet { AppDefaults.store.set(startFromFinder, forKey: "startFromFinder") }
     }
     /// What to make: CHDs (the usual), or PBPs for a PSP or PS Vita (PlayStation games only).
     @Published var outputFormat: OutputFormat {
-        didSet { UserDefaults.standard.set(outputFormat.rawValue, forKey: "outputFormat") }
+        didSet { AppDefaults.store.set(outputFormat.rawValue, forKey: "outputFormat") }
     }
     /// For a PSP: each PBP goes in a folder named after the game, as EBOOT.PBP.
     @Published var pbpFolders: Bool {
-        didSet { UserDefaults.standard.set(pbpFolders, forKey: "pbpFolders") }
+        didSet { AppDefaults.store.set(pbpFolders, forKey: "pbpFolders") }
     }
     /// Add converted games to RetroArch's playlists (one per system).
     @Published var retroArchPlaylists: Bool {
-        didSet { UserDefaults.standard.set(retroArchPlaylists, forKey: "retroArchPlaylists") }
+        didSet { AppDefaults.store.set(retroArchPlaylists, forKey: "retroArchPlaylists") }
     }
     /// Where RetroArch's playlists are; nil means RetroArch's usual folder.
     @Published var retroArchFolder: URL? {
-        didSet { UserDefaults.standard.set(retroArchFolder?.path, forKey: "retroArchFolder") }
+        didSet { AppDefaults.store.set(retroArchFolder?.path, forKey: "retroArchFolder") }
     }
     var retroArchPlaylistFolder: URL { retroArchFolder ?? RetroArch.defaultFolder }
 
@@ -65,21 +65,21 @@ final class Converter: ObservableObject {
 
     /// A folder (an SD card, a Steam Deck share…) finished games are also copied to. Nil: off.
     @Published var copyDestination: URL? {
-        didSet { UserDefaults.standard.set(copyDestination?.path, forKey: "copyDestination") }
+        didSet { AppDefaults.store.set(copyDestination?.path, forKey: "copyDestination") }
     }
 
     /// Make: CSO / ZSO: which of the two.
     @Published var csoFormat: CSOFormat {
-        didSet { UserDefaults.standard.set(csoFormat.rawValue, forKey: "csoFormat") }
+        didSet { AppDefaults.store.set(csoFormat.rawValue, forKey: "csoFormat") }
     }
 
     /// Save each game in a folder named for its console ("PlayStation/…" or "psx/…").
     @Published var organizeBySystem: Bool {
-        didSet { UserDefaults.standard.set(organizeBySystem, forKey: "organizeBySystem") }
+        didSet { AppDefaults.store.set(organizeBySystem, forKey: "organizeBySystem") }
     }
     /// Readable folder names ("PlayStation") or the ones ES-DE, Batocera and RetroBat use ("psx").
     @Published var systemFolderStyle: SystemFolderStyle {
-        didSet { UserDefaults.standard.set(systemFolderStyle.rawValue, forKey: "systemFolderStyle") }
+        didSet { AppDefaults.store.set(systemFolderStyle.rawValue, forKey: "systemFolderStyle") }
     }
     func systemFolderName(_ s: GameSystem) -> String { systemFolderStyle == .esde ? s.esde : s.folder }
 
@@ -97,7 +97,7 @@ final class Converter: ObservableObject {
     }
 
     @Published var isoMode: ISOMode {
-        didSet { UserDefaults.standard.set(isoMode.rawValue, forKey: "isoMode") }
+        didSet { AppDefaults.store.set(isoMode.rawValue, forKey: "isoMode") }
     }
 
     @Published private(set) var psxpackager: URL? = Converter.findTool("psxpackager")
@@ -129,7 +129,7 @@ final class Converter: ObservableObject {
     private var pausedAt: Date?
 
     init() {
-        let d = UserDefaults.standard
+        let d = AppDefaults.store
         if let p = d.string(forKey: "outputDir"), FileManager.default.fileExists(atPath: p) {
             outputDir = URL(fileURLWithPath: p, isDirectory: true)
         }

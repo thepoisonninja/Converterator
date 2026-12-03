@@ -10,14 +10,14 @@ final class WatchFolder: ObservableObject {
     static let shared = WatchFolder()
 
     @Published var folder: URL? {
-        didSet { UserDefaults.standard.set(folder?.path, forKey: "watchFolder"); restart() }
+        didSet { AppDefaults.store.set(folder?.path, forKey: "watchFolder"); restart() }
     }
     @Published var enabled: Bool {
-        didSet { UserDefaults.standard.set(enabled, forKey: "watchFolderEnabled"); restart() }
+        didSet { AppDefaults.store.set(enabled, forKey: "watchFolderEnabled"); restart() }
     }
     /// Start converting as soon as something arrives (otherwise it just waits in the list).
     @Published var autoStart: Bool {
-        didSet { UserDefaults.standard.set(autoStart, forKey: "watchFolderAutoStart") }
+        didSet { AppDefaults.store.set(autoStart, forKey: "watchFolderAutoStart") }
     }
     @Published private(set) var isWatching = false
 
@@ -31,7 +31,7 @@ final class WatchFolder: ObservableObject {
     private var pending: [String: (size: Double, since: Date)] = [:]
 
     init() {
-        let d = UserDefaults.standard
+        let d = AppDefaults.store
         folder = d.string(forKey: "watchFolder").map { URL(fileURLWithPath: $0, isDirectory: true) }
         enabled = d.bool(forKey: "watchFolderEnabled")
         autoStart = d.object(forKey: "watchFolderAutoStart") as? Bool ?? true

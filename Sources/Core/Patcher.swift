@@ -394,10 +394,10 @@ final class PatchLibrary: ObservableObject {
     static let shared = PatchLibrary()
 
     @Published var folder: URL? {
-        didSet { UserDefaults.standard.set(folder?.path, forKey: "patchesFolder"); refreshCount(); lookUpWaitingGames() }
+        didSet { AppDefaults.store.set(folder?.path, forKey: "patchesFolder"); refreshCount(); lookUpWaitingGames() }
     }
     @Published var enabled: Bool {
-        didSet { UserDefaults.standard.set(enabled, forKey: "patchesFolderEnabled"); lookUpWaitingGames() }
+        didSet { AppDefaults.store.set(enabled, forKey: "patchesFolderEnabled"); lookUpWaitingGames() }
     }
     @Published private(set) var patchCount = 0
     @Published private(set) var isLooking = false
@@ -405,7 +405,7 @@ final class PatchLibrary: ObservableObject {
     var active: Bool { enabled && folder != nil }
 
     init() {
-        let d = UserDefaults.standard
+        let d = AppDefaults.store
         if let p = d.string(forKey: "patchesFolder"), FileManager.default.fileExists(atPath: p) {
             folder = URL(fileURLWithPath: p, isDirectory: true)
         }

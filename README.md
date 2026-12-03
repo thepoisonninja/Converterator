@@ -106,7 +106,7 @@ IPS, BPS, PPF and xdelta patches are applied to a copy of the game before it's c
 - **Progress while you work elsewhere:** shown in the window's title and the menu bar, with Pause and Stop.
 
 ### The command-line tool (Mac and Linux)
-`converterator` does the converting and checking from Terminal, a script, or a Linux machine (a Steam Deck in desktop mode, a NAS, a server over SSH). It runs the same code as the app, but only with the options you give it: the app's settings don't apply. On a Mac it shares the app's Redump DATs and conversion record.
+`converterator` does the converting and checking from Terminal, a script, or a Linux machine (a Steam Deck in desktop mode, a NAS, a server over SSH). It runs the same code as the app, but only with the options you give it: the app's settings don't apply, and it never changes them. On a Mac it shares the app's Redump DATs and conversion record.
 
 **On a Mac** it comes inside the app and uses the app's bundled tools. Installing with Homebrew (`brew install --cask thepoisonninja/tap/converterator`) puts it on your PATH; otherwise link it yourself:
 

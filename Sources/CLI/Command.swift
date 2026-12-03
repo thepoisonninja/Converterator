@@ -408,6 +408,9 @@ func tools() -> Int32 {
 enum ConverteratorCommand {
     @MainActor static func main() async {
         setvbuf(stdout, nil, _IOLBF, 0)
+        // Its own settings, never the app's (see AppDefaults), and no saved queue.
+        let settings = ProcessInfo.processInfo.environment["CONVERTERATOR_SETTINGS"] ?? "converterator-command" // the tests' own
+        AppDefaults.store = UserDefaults(suiteName: settings) ?? .standard
         Converter.keepsQueue = false
         var args = Array(CommandLine.arguments.dropFirst())
         guard let command = args.first else { print(usage); exit(2) }

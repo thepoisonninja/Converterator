@@ -43,11 +43,15 @@ else
 fi
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/converterator-tests.XXXXXX")
-# The test program keeps its settings under its own name; remove them afterwards.
+# The test program keeps its settings under its own name, and the command's tests under theirs; remove them afterwards.
 cleanup() {
   rm -rf "$W"
   defaults delete converterator-tests >/dev/null 2>&1 || true
   rm -f ~/Library/Preferences/converterator-tests.plist
+  for d in converterator-tests-command converterator-tests-app; do
+    defaults delete $d >/dev/null 2>&1 || true
+    rm -f ~/Library/Preferences/$d.plist
+  done
 }
 trap cleanup EXIT
 F="$W/fixtures"
@@ -271,7 +275,7 @@ if command -v timeout > /dev/null; then
   C="$W/converterator-timed"
 fi
 cp "$F/cd/game.cue" "$F/cd/game.bin" "$CL/"; cp "$F/chd/bad.chd" "$CL/"
-export CONVERTERATOR_DATA_DIR="$W/cli-data" CONVERTERATOR_TOOLS_DIRS="$TOOLS_DIRS" XDG_DATA_HOME="$W/xdg" CONVERTERATOR_STALL_SECONDS=6
+export CONVERTERATOR_DATA_DIR="$W/cli-data" CONVERTERATOR_SETTINGS=converterator-tests-command CONVERTERATOR_TOOLS_DIRS="$TOOLS_DIRS" XDG_DATA_HOME="$W/xdg" CONVERTERATOR_STALL_SECONDS=6
 ok=0; bad=0
 t() { if eval "$2" >/dev/null 2>&1; then echo "  ✓ $1"; ok=$((ok + 1)); else echo "  ✗ $1"; bad=$((bad + 1)); fi; }
 VERSION=$(sed -nE 's/.*number = "([^"]+)".*/\1/p' Sources/Core/Version.swift)
@@ -286,6 +290,12 @@ t "checking without Redump DATs says how to get them (exit 3)" '"$C" check "$CL/
 t "a mistake in the command exits with 2" '"$C" convert --nonsense "$CL"; [[ $? == 2 ]]'
 t "a missing file is a mistake too" '"$C" convert "$CL/nothing.cue"; [[ $? == 2 ]]'
 t "lists its tools" '"$C" tools > "$W/cli4.txt"; grep -q "^chdman .*/chdman" "$W/cli4.txt"'
+if (( ! LINUX )); then
+  # Inside an app (as it ships, in Converterator.app) it would share the app's preferences: it must keep its own.
+  B="$W/App.app/Contents"; mkdir -p "$B/MacOS"; cp "$W/converterator" "$B/MacOS/converterator-cli"
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>converterator-tests-app</string><key>CFBundleExecutable</key><string>converterator-cli</string></dict></plist>\n' > "$B/Info.plist"
+  t "inside an app, it leaves the app's settings alone" '"$B/MacOS/converterator-cli" convert --verify --overwrite -o "$W/cli-app-out" "$CL/game.cue" && [[ -s "$W/cli-app-out/game.chd" ]] && ! defaults read converterator-tests-app'
+fi
 echo "$ok passed, $bad failed"
 (( bad == 0 )) || FAILED=1
 exit $FAILED

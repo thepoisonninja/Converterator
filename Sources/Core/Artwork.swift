@@ -13,23 +13,23 @@ final class ArtworkDownload: ObservableObject {
     @Published var folder: URL?
     /// The Open PS2 Loader drive (kept apart: it's a USB drive or share, not the ROMs folder).
     @Published var oplFolder: URL? {
-        didSet { UserDefaults.standard.set(oplFolder, forKey: "oplFolder") }
+        didSet { AppDefaults.store.set(oplFolder, forKey: "oplFolder") }
     }
     @Published var frontend: Frontend {
-        didSet { UserDefaults.standard.set(frontend.rawValue, forKey: "artworkFrontend") }
+        didSet { AppDefaults.store.set(frontend.rawValue, forKey: "artworkFrontend") }
     }
     /// ES-DE's downloaded_media folder chosen by hand (an EmuDeck card's or ES-DE's own is found by itself).
     @Published var chosenMedia: URL? {
-        didSet { UserDefaults.standard.set(chosenMedia, forKey: "esdeMediaFolder") }
+        didSet { AppDefaults.store.set(chosenMedia, forKey: "esdeMediaFolder") }
     }
     @Published private(set) var progress: (done: Int, total: Int)?
     @Published var message = ""
     private var stopFlag = StopFlag()
 
     init() {
-        frontend = Frontend(rawValue: UserDefaults.standard.string(forKey: "artworkFrontend") ?? "") ?? .esde
-        chosenMedia = UserDefaults.standard.url(forKey: "esdeMediaFolder")
-        oplFolder = UserDefaults.standard.url(forKey: "oplFolder")
+        frontend = Frontend(rawValue: AppDefaults.store.string(forKey: "artworkFrontend") ?? "") ?? .esde
+        chosenMedia = AppDefaults.store.url(forKey: "esdeMediaFolder")
+        oplFolder = AppDefaults.store.url(forKey: "oplFolder")
     }
 
     /// The games folder for the chosen frontend.
