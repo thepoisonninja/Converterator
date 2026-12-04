@@ -850,6 +850,30 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
         jobs = await runBatch([pb1])
         check(pbpBins(pb1.appendingPathComponent("PS1 Game (Disc 1).pbp")) == [d1].compactMap { $0 }, "a disc becomes a PBP with the same data",
               jobs.first?.detail ?? "")
+        // Damaged: a block that doesn't unpack stops PSXPackager ("Unknown block type 7"). Converting it says it's damaged.
+        let madePBP = pb1.appendingPathComponent("PS1 Game (Disc 1).pbp")
+        let whole = Converter.pbpDamage(madePBP)
+        check(whole?.damaged == 0 && (whole?.blocks ?? 0) > 1, "a PBP's blocks all unpack", String(describing: whole))
+        let damagedPBP = W.appendingPathComponent("pbp-damaged/Damaged Game.pbp")
+        try? fm.createDirectory(at: damagedPBP.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? fm.removeItem(at: damagedPBP); try? fm.copyItem(at: madePBP, to: damagedPBP)
+        if var b = try? [UInt8](Data(contentsOf: damagedPBP)) {
+            func u32(_ at: Int) -> Int { (0..<4).reduce(0) { $0 | Int(b[at + $1]) << (8 * $1) } }
+            let table = u32(36) + 0x4000   // DATA.PSAR's disc, its table of blocks
+            // The first block Deflate made smaller: its first byte now says an invalid kind of Deflate block.
+            if let n = (0..<100).first(where: { ![0, 0x9300].contains(Int(b[table + $0 * 32 + 4]) | Int(b[table + $0 * 32 + 5]) << 8) }) {
+                let at = u32(36) + 0x100000 + u32(table + n * 32)
+                b[at] = 0xFF
+            }
+            try? Data(b).write(to: damagedPBP)
+        }
+        check(Converter.pbpDamage(damagedPBP).map { $0.damaged == 1 && $0.blocks == whole?.blocks } == true, "…and a damaged one is told",
+              String(describing: Converter.pbpDamage(damagedPBP)))
+        c.outputFormat = .chd
+        jobs = await runBatch([damagedPBP])
+        c.outputFormat = .pbp
+        check(jobs.first?.state == .failed && jobs.first?.detail == Converter.damagedPBP(1, of: whole?.blocks ?? 0),
+              "converting a damaged PBP says it's damaged (PSXPackager says only “Unknown block type 7”)", jobs.first?.detail ?? "")
         // Two discs, one PBP
         let pb2 = workspace("pbp-multi", from: F, ["ps1/PS1 Game (Disc 1).cue", "ps1/PS1 Game (Disc 1).bin",
                                                    "ps1/PS1 Game (Disc 2).cue", "ps1/PS1 Game (Disc 2).bin"], into: W)
@@ -1379,6 +1403,11 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             try? Data([0, 0x50, 0x42, 0x50, 0, 0]).write(to: short)
             check(!Converter.pbpIsEncrypted(short) && !Converter.pbpIsEncrypted(F.appendingPathComponent("cd/game.cue")),
                   "a cut-off PBP, or another file, isn't taken for an encrypted one")
+            check(Converter.pbpDamage(short) == nil && Converter.pbpDamage(made) == nil && Converter.pbpDamage(F.appendingPathComponent("cd/game.cue")) == nil,
+                  "a PBP without its tables of blocks, or another file, isn't checked for damage")
+            check(Converter.damagedPBP(1, of: 9) == "It's damaged (1 of its 9 blocks of disc data is corrupt), so PSXPackager can't read it"
+                  && Converter.damagedPBP(3, of: 15) == "It's damaged (3 of its 15 blocks of disc data are corrupt), so PSXPackager can't read it",
+                  "a damaged PBP: how many of its blocks are corrupt")
             c.clearAll(); c.add([store, made])
             let turned = c.jobs.first { $0.url.lastPathComponent == "Store Game.PBP" }, kept = c.jobs.first { $0.url.lastPathComponent == "Made Game.PBP" }
             check(turned?.state == .failed && turned?.detail == Converter.encryptedPBP && kept?.state == .queued,
@@ -1401,6 +1430,8 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
                   "…not the game's own name (“Mission Failed”) or a warning; with nothing to quote, just the reason")
             check(Converter.reason("Can't find the file", toolLines: chdman, game: "Game") == "Can't find the file",
                   "a reason without “see log” is left as it is")
+            check(Converter.complaint(in: ["Extracting Disc 1 - 0%1%76%", "Index was outside the bounds of the array."], game: "")
+                  == "Index was outside the bounds of the array.", "…and .NET's way of crashing (PSXPackager is a .NET app)")
             let long = String(repeating: "x", count: 300)
             check(Converter.complaint(in: ["Error: " + long], game: "")?.count == 201, "a long complaint is cut to 200 characters")
         }

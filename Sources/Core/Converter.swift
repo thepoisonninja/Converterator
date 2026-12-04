@@ -3,6 +3,9 @@ import Foundation
 #if canImport(Combine)
 import Combine
 #endif
+#if canImport(Compression)
+import Compression
+#endif
 
 @MainActor
 final class Converter: ObservableObject {
@@ -1064,8 +1067,16 @@ final class Converter: ObservableObject {
             cues = (fm.enumerator(at: tmp, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
                 .filter { $0.pathExtension.lowercased() == "cue" }
                 .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            guard s1 == 0 || !cues.isEmpty else { fail("PSXPackager failed (exit \(s1)) — see log"); return nil }
-            guard !cues.isEmpty else { fail("PSXPackager produced no .cue file — see log"); return nil }
+            if cues.isEmpty {
+                // A damaged PBP stops PSXPackager partway, saying only "Index was outside the bounds of the array."
+                // or "Unknown block type 7": say it's damaged instead.
+                update(id) { $0.detail = "Checking the PBP for damage…"; $0.progress = nil }
+                if let damage = await Task.detached(priority: .userInitiated, operation: { Converter.pbpDamage(src) }).value,
+                   damage.damaged > 0 {
+                    fail(Converter.damagedPBP(damage.damaged, of: damage.blocks)); return nil
+                }
+                fail(s1 != 0 ? "PSXPackager failed (exit \(s1)) — see log" : "PSXPackager produced no .cue file — see log"); return nil
+            }
             update(id) { $0.fraction = overall(compressStart) }
         }
         // Optional: patch a copy of the disc the patch was made for (the first one it fits, for a
@@ -1517,7 +1528,7 @@ final class Converter: ObservableObject {
         }
     }
 
-    // MARK: Encrypted PBPs
+    // MARK: Encrypted and damaged PBPs
 
     nonisolated static let encryptedPBP = "It's encrypted, as PlayStation Store games are, and PSXPackager can only read PBPs that aren't"
 
@@ -1528,22 +1539,70 @@ final class Converter: ObservableObject {
     nonisolated static func pbpIsEncrypted(_ pbp: URL) -> Bool {
         guard let h = try? FileHandle(forReadingFrom: pbp) else { return false }
         defer { try? h.close() }
-        func read(_ offset: UInt64, _ count: Int) -> [UInt8]? {
-            guard (try? h.seek(toOffset: offset)) != nil, let d = try? h.read(upToCount: count), d.count == count else { return nil }
-            return [UInt8](d)
-        }
-        func u32(_ b: [UInt8], _ at: Int) -> UInt64 { (0..<4).reduce(0) { $0 | UInt64(b[at + $1]) << (8 * $1) } }
-        guard let header = read(0, 40), header.prefix(4) == [0, 0x50, 0x42, 0x50] else { return false }   // "\0PBP"
-        let psar = u32(header, 36)
-        guard let magic = read(psar, 16) else { return false }
-        var discs: [UInt64] = []
-        if Array(magic.prefix(12)) == Array("PSISOIMG0000".utf8) {
-            discs = [psar]
-        } else if magic == Array("PSTITLEIMG000000".utf8), let table = read(psar + 0x200, 20) {
-            discs = (0..<5).map { u32(table, $0 * 4) }.filter { $0 != 0 }.map { psar + $0 }
-        }
-        return discs.contains { read($0 + 0x400, 4) == [0, 0x50, 0x47, 0x44] }   // "\0PGD"
+        return pbpDiscs(h).contains { pbpBytes(h, $0 + 0x400, 4) == [0, 0x50, 0x47, 0x44] }   // "\0PGD"
     }
+
+    /// "It's damaged (3 of its 15,492 blocks of disc data are corrupt), so PSXPackager can't read it".
+    nonisolated static func damagedPBP(_ damaged: Int, of blocks: Int) -> String {
+        "It's damaged (\(damaged.formatted()) of its \(blocks.formatted()) blocks of disc data \(damaged == 1 ? "is" : "are") corrupt), "
+            + "so PSXPackager can't read it"
+    }
+
+    /// How much of a PBP is damaged: how many of the blocks its discs are packed in don't unpack, of how many. A
+    /// damaged PBP stops PSXPackager partway, so this is checked when it fails. Each disc has a table of its blocks
+    /// 0x4000 in, 32 bytes for each: where the block is (from 0x100000 in) and its length, which is 0 after the last.
+    /// A block is 16 sectors (0x9300 bytes), packed with Deflate unless that didn't make it smaller. Nil if it isn't a
+    /// PBP, or its tables can't be read.
+    nonisolated static func pbpDamage(_ pbp: URL) -> (damaged: Int, blocks: Int)? {
+        guard let h = try? FileHandle(forReadingFrom: pbp) else { return nil }
+        defer { try? h.close() }
+        let discs = pbpDiscs(h), blockSize = 0x9300
+        guard !discs.isEmpty else { return nil }
+        var damaged = 0, blocks = 0
+        var unpacked = [UInt8](repeating: 0, count: blockSize)
+        for disc in discs {
+            guard let table = pbpBytes(h, disc + 0x4000, 0x100000 - 0x4000) else { return nil }
+            let entries = (0..<table.count / 32).lazy.map { n in (offset: pbpU32(table, n * 32), length: Int(table[n * 32 + 4]) | Int(table[n * 32 + 5]) << 8) }
+                .prefix { $0.length != 0 }
+            let count = entries.count
+            for (n, block) in entries.enumerated() {
+                blocks += 1
+                guard let packed = pbpBytes(h, disc + 0x100000 + block.offset, block.length) else { damaged += 1; continue }   // cut off
+                guard block.length != blockSize else { continue }   // as it was
+                #if canImport(Compression)
+                let size = unpacked.withUnsafeMutableBufferPointer { dst in
+                    packed.withUnsafeBufferPointer { src in   // (Apple's ZLIB is raw Deflate)
+                        compression_decode_buffer(dst.baseAddress!, blockSize, src.baseAddress!, packed.count, nil, COMPRESSION_ZLIB)
+                    }
+                }
+                #else
+                let size = Inflate.decode(packed, limit: blockSize)?.count ?? 0
+                #endif
+                // Every block unpacks to a whole one; the last might be shorter.
+                if size == 0 || (size < blockSize && n < count - 1) { damaged += 1 }
+            }
+        }
+        return (damaged, blocks)
+    }
+
+    /// Where each disc image in a PBP's DATA.PSAR starts: one ("PSISOIMG0000"), or for a multi-disc PBP
+    /// ("PSTITLEIMG000000") up to five, listed 0x200 in. None if it isn't a PBP.
+    private nonisolated static func pbpDiscs(_ h: FileHandle) -> [UInt64] {
+        guard let header = pbpBytes(h, 0, 40), header.prefix(4) == [0, 0x50, 0x42, 0x50] else { return [] }   // "\0PBP"
+        let psar = pbpU32(header, 36)
+        guard let magic = pbpBytes(h, psar, 16) else { return [] }
+        if Array(magic.prefix(12)) == Array("PSISOIMG0000".utf8) { return [psar] }
+        guard magic == Array("PSTITLEIMG000000".utf8), let table = pbpBytes(h, psar + 0x200, 20) else { return [] }
+        return (0..<5).map { pbpU32(table, $0 * 4) }.filter { $0 != 0 }.map { psar + $0 }
+    }
+
+    /// `count` bytes of a file from `offset`; nil if it ends first.
+    private nonisolated static func pbpBytes(_ h: FileHandle, _ offset: UInt64, _ count: Int) -> [UInt8]? {
+        guard (try? h.seek(toOffset: offset)) != nil, let d = try? h.read(upToCount: count), d.count == count else { return nil }
+        return [UInt8](d)
+    }
+
+    private nonisolated static func pbpU32(_ b: [UInt8], _ at: Int) -> UInt64 { (0..<4).reduce(0) { $0 | UInt64(b[at + $1]) << (8 * $1) } }
 
     // MARK: What a tool said
 
@@ -1552,7 +1611,7 @@ final class Converter: ObservableObject {
     /// left out of the search (a game called "Mission Failed" isn't a complaint), and so are warnings.
     nonisolated static func complaint(in toolLines: [String], game: String) -> String? {
         let words = ["error", "invalid", "fail", "can't", "cannot", "couldn't", "could not", "unable", "missing", "unsupported",
-                     "corrupt", "overflow", "exception", "not found", "no such"]
+                     "corrupt", "overflow", "exception", "not found", "no such", "outside the bounds", "out of range"]
         let name = game.lowercased()
         let found = toolLines.lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { line in
             var lower = line.lowercased()
