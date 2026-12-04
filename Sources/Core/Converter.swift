@@ -681,16 +681,13 @@ final class Converter: ObservableObject {
                 else if jobs[i].isExtraction { await extract(index: i) } else { await convert(index: i) }
                 if let id = last, let j = jobs.first(where: { $0.id == id }) { recordStats(j) }
             }
-            isRunning = false
-            #if os(macOS)
-            if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil }
-            #endif
             if pauseNow, let last {
                 // Paused mid-file: put it back to be done again from the start.
                 update(last) { $0.state = .queued; $0.detail = "Waiting"; $0.progress = nil; $0.fraction = 0; $0.timed = true }
                 append("  put back in the list for when you resume")
             }
             if pauseRequested && hasQueued {
+                stopRunning()
                 isPaused = true
                 pausedAt = Date()
                 cancelRequested = false
@@ -703,7 +700,17 @@ final class Converter: ObservableObject {
             if !cancelRequested {
                 Hooks.batchFinished(batchCountsText, batchSavedText, batchFailedCount > 0)
             }
+            // Only now is the batch over: its .m3u playlists are written, put in RetroArch and copied to the device.
+            // Whatever waits for it (the converterator command, which then exits) gets all of that.
+            stopRunning()
         }
+    }
+
+    private func stopRunning() {
+        isRunning = false
+        #if os(macOS)
+        if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil }
+        #endif
     }
 
     /// After a batch: an .m3u for each multi-disc game that now has 2+ CHDs in a folder

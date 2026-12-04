@@ -1013,6 +1013,8 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
               "RetroArch lists the game once, through its .m3u", "\(mdItems.map { $0["label"] ?? "" })")
         check(exists(device2.appendingPathComponent("PlayStation/PS1 Game.m3u")) && exists(device2.appendingPathComponent("PlayStation/PS1 Game (Disc 2).chd")),
               "the .m3u is copied to the device with the discs")
+        check(c.log.hasSuffix("— All done —\n"), "the batch is over only once that's done (the converterator command then exits)",
+              String(c.log.suffix(200)))
         c.organizeBySystem = false; c.retroArchPlaylists = false; c.retroArchFolder = nil; c.copyDestination = nil
 
         // MARK: Sorting a library into system folders

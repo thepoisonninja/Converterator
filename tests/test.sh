@@ -282,6 +282,7 @@ VERSION=$(sed -nE 's/.*number = "([^"]+)".*/\1/p' Sources/Core/Version.swift)
 t "says its version" '[[ "$("$C" --version)" == "converterator $VERSION" ]]'
 t "the version matches the app's (build.sh)" 'grep -q "<key>CFBundleShortVersionString</key><string>$VERSION</string>" build.sh'
 t "converts and verifies a game" '"$C" convert --verify "$CL/game.cue" > "$W/cli1.txt" && grep -q "verified" "$W/cli1.txt" && [[ -s "$CL/game.chd" ]]'
+t "the batch is over before it says Done" 'awk "/^— All done —/ { a = NR } /^Done:/ { d = NR } END { exit !(a && d && a < d) }" "$W/cli1.txt"'
 t "skips it the second time" '"$C" convert "$CL/game.cue" > "$W/cli2.txt"; grep -q "already exists" "$W/cli2.txt"'
 t "saves where it's told" '"$C" convert -o "$W/cli-out" --sort-by-system "$CL/game.cue" && [[ -n "$(ls "$W/cli-out")" ]]'
 t "a damaged CHD is found (exit 1), a good one passes" '"$C" damage "$CL/game.chd" && ! "$C" damage "$CL/bad.chd"'
