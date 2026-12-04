@@ -250,7 +250,11 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
         // A cue whose track file is missing
         let missing = W.appendingPathComponent("missing"); try? fm.createDirectory(at: missing, withIntermediateDirectories: true)
         try! "FILE \"gone.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n".write(to: missing.appendingPathComponent("gone.cue"), atomically: true, encoding: .utf8)
-        var jobs = await runBatch([conv, broken.appendingPathComponent("game.cue"), missing.appendingPathComponent("gone.cue")])
+        // And one that lists no tracks (chdman would spin on it at "nan%" until the stall stop)
+        try! Data(count: 2352 * 20).write(to: missing.appendingPathComponent("notracks.bin"))
+        try! "FILE \"notracks.bin\" BINARY\n".write(to: missing.appendingPathComponent("notracks.cue"), atomically: true, encoding: .utf8)
+        var jobs = await runBatch([conv, broken.appendingPathComponent("game.cue"), missing.appendingPathComponent("gone.cue"),
+                                   missing.appendingPathComponent("notracks.cue")])
         check(job(jobs, "convert/game.cue")?.state == .done && exists(conv.appendingPathComponent("game.chd")), "CUE → CHD", job(jobs, "convert/game.cue")?.detail ?? "")
         check(job(jobs, "ps2.iso")?.state == .done && tags(conv.appendingPathComponent("ps2.chd")).contains("Tag='DVD '"), "PS2 ISO → DVD CHD")
         check(tags(conv.appendingPathComponent("ps2.chd")).contains("2,048 bytes"), "DVD CHD uses 2048-byte hunks")
@@ -260,6 +264,9 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
         check(brokenJob?.state == .failed && brokenJob?.detail.contains("stopped responding") == true, "damaged existing CHD stops the watchdog", brokenJob?.detail ?? "")
         check(exists(broken.appendingPathComponent("game.chd")), "damaged CHD that already existed is kept")
         check(job(jobs, "gone.cue")?.detail.contains("Missing track file: gone.bin") == true, "missing track file flagged", job(jobs, "gone.cue")?.detail ?? "")
+        check(job(jobs, "notracks.cue")?.state == .failed && job(jobs, "notracks.cue")?.detail == Converter.noTracksCue
+              && !Converter.cueHasNoTracks(F.appendingPathComponent("cd/game.cue")),
+              "a .cue that lists no tracks is turned down, not left to chdman", job(jobs, "notracks.cue")?.detail ?? "")
         c.verify = false
 
         // MARK: Folder scans and archives
@@ -875,6 +882,20 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
         c.outputFormat = .pbp
         check(jobs.first?.state == .failed && jobs.first?.detail == Converter.damagedPBP(1, of: whole?.blocks ?? 0),
               "converting a damaged PBP says it's damaged (PSXPackager says only “Unknown block type 7”)", jobs.first?.detail ?? "")
+        // A damaged table of contents: PSXPackager unpacks it to a .cue with no tracks, and says that went fine.
+        let garbledPBP = W.appendingPathComponent("pbp-damaged/Garbled Game.pbp")
+        try? fm.removeItem(at: garbledPBP); try? fm.copyItem(at: madePBP, to: garbledPBP)
+        if var b = try? [UInt8](Data(contentsOf: garbledPBP)) {
+            let psar = (0..<4).reduce(0) { $0 | Int(b[36 + $1]) << (8 * $1) }
+            for k in 0..<0x400 { b[psar + 0x800 + k] = 0x99 }   // the TOC
+            try? Data(b).write(to: garbledPBP)
+        }
+        c.outputFormat = .chd
+        let garbledStart = Date()
+        jobs = await runBatch([garbledPBP])
+        c.outputFormat = .pbp
+        check(jobs.first?.state == .failed && jobs.first?.detail == Converter.noTracksPBP && Date().timeIntervalSince(garbledStart) < 60,
+              "a PBP with a damaged table of contents says so at once (chdman would spin until the stall stop)", jobs.first?.detail ?? "")
         // Two discs, one PBP
         let pb2 = workspace("pbp-multi", from: F, ["ps1/PS1 Game (Disc 1).cue", "ps1/PS1 Game (Disc 1).bin",
                                                    "ps1/PS1 Game (Disc 2).cue", "ps1/PS1 Game (Disc 2).bin"], into: W)

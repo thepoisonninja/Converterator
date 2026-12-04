@@ -290,6 +290,7 @@ final class Converter: ObservableObject {
             // Flag a .cue/.gdi with missing tracks now, rather than partway through a batch.
             let missing = Converter.missingTracks(for: url)
             if !missing.isEmpty { job.state = .failed; job.detail = Converter.describeMissing(missing); job.timed = false }
+            else if Converter.cueHasNoTracks(url) { job.state = .failed; job.detail = Converter.noTracksCue; job.timed = false }
             else if url.pathExtension.lowercased() == "pbp", Converter.pbpIsEncrypted(url) {
                 job.state = .failed; job.detail = Converter.encryptedPBP; job.timed = false
             }
@@ -1001,6 +1002,7 @@ final class Converter: ObservableObject {
         // Catch a .cue/.gdi whose track files are missing before chdman gets halfway.
         let missing = Converter.missingTracks(for: src)
         if !missing.isEmpty { fail(Converter.describeMissing(missing)); return nil }
+        if Converter.cueHasNoTracks(src) { fail(Converter.noTracksCue); return nil }
         // And an encrypted PBP before PSXPackager says only "Invalid TOC!" (a PBP from an archive gets here unchecked).
         if isPBP, Converter.pbpIsEncrypted(src) { fail(Converter.encryptedPBP); return nil }
 
@@ -1084,6 +1086,9 @@ final class Converter: ObservableObject {
                 }
                 fail(s1 != 0 ? "PSXPackager failed (exit \(s1)) — see log" : "PSXPackager produced no .cue file — see log"); return nil
             }
+            // A PBP whose table of contents is damaged unpacks to a .cue with no tracks (and PSXPackager says it went
+            // fine). chdman would spin on that at "nan%" until the stall stop.
+            if cues.contains(where: Converter.cueHasNoTracks) { fail(Converter.noTracksPBP); return nil }
             update(id) { $0.fraction = overall(compressStart) }
         }
         // Optional: patch a copy of the disc the patch was made for (the first one it fits, for a
@@ -1533,6 +1538,17 @@ final class Converter: ObservableObject {
             !fm.fileExists(atPath: dir.appendingPathComponent($0).path)
                 && !fm.fileExists(atPath: dir.appendingPathComponent($0 + ".ecm").path)   // ECM-compressed: expanded when converting
         }
+    }
+
+    nonisolated static let noTracksCue = "It lists no tracks, so there's nothing in it to convert"
+    nonisolated static let noTracksPBP = "Its table of contents is damaged, so PSXPackager found no tracks to unpack"
+
+    /// Whether a .cue lists no tracks: no TRACK lines, only (at most) its FILE. chdman never finishes one: it
+    /// compresses at "nan%" until it's stopped. False for other files.
+    nonisolated static func cueHasNoTracks(_ src: URL) -> Bool {
+        guard src.pathExtension.lowercased() == "cue", let data = try? Data(contentsOf: src) else { return false }
+        let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+        return !text.components(separatedBy: .newlines).contains { $0.trimmingCharacters(in: .whitespaces).uppercased().hasPrefix("TRACK ") }
     }
 
     // MARK: Encrypted and damaged PBPs

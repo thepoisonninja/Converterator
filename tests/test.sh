@@ -295,6 +295,9 @@ t "lists its tools" '"$C" tools > "$W/cli4.txt"; grep -q "^chdman .*/chdman" "$W
 mkdir -p "$CL/bad"; head -c 235200 /dev/zero > "$CL/bad/Mission Failed.bin"
 printf 'FILE "Mission Failed.bin" BINARY\n  TRACK 01 NONSENSE/2352\n    INDEX 01 00:00:00\n' > "$CL/bad/Mission Failed.cue"
 t "a tool's failure is given in its own words, not “see log”" '! "$C" convert "$CL/bad/Mission Failed.cue" > "$W/cli5.txt"; grep -q "^✗ Mission Failed.cue: chdman failed (exit [0-9]*), saying “.*track type" "$W/cli5.txt" && ! grep -q "see log" "$W/cli5.txt"'
+# A .cue with no tracks: chdman would spin on it ("nan% complete") until the stall stop.
+printf 'FILE "Mission Failed.bin" BINARY\n' > "$CL/bad/No Tracks.cue"
+t "a .cue that lists no tracks is turned down" '! "$C" convert "$CL/bad/No Tracks.cue" > "$W/cli7.txt"; grep -q "^✗ No Tracks.cue: It lists no tracks" "$W/cli7.txt"'
 # An encrypted PBP (as PlayStation Store games are): DATA.PSAR's disc header is a PGD.
 /usr/bin/python3 -I - "$CL/bad/Store Game.PBP" <<'PY'
 import sys, struct
