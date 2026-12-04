@@ -1562,8 +1562,12 @@ final class Converter: ObservableObject {
         var unpacked = [UInt8](repeating: 0, count: blockSize)
         for disc in discs {
             guard let table = pbpBytes(h, disc + 0x4000, 0x100000 - 0x4000) else { return nil }
-            let entries = (0..<table.count / 32).lazy.map { n in (offset: pbpU32(table, n * 32), length: Int(table[n * 32 + 4]) | Int(table[n * 32 + 5]) << 8) }
-                .prefix { $0.length != 0 }
+            var entries: [(offset: UInt64, length: Int)] = []
+            for at in stride(from: 0, to: table.count - 31, by: 32) {
+                let length = Int(table[at + 4]) | Int(table[at + 5]) << 8
+                if length == 0 { break }
+                entries.append((offset: pbpU32(table, at), length: length))
+            }
             let count = entries.count
             for (n, block) in entries.enumerated() {
                 blocks += 1

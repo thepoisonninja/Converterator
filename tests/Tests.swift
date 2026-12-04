@@ -861,7 +861,8 @@ func makeXbox(_ url: URL, redump: Bool, files: [String: [UInt8]]) {
             func u32(_ at: Int) -> Int { (0..<4).reduce(0) { $0 | Int(b[at + $1]) << (8 * $1) } }
             let table = u32(36) + 0x4000   // DATA.PSAR's disc, its table of blocks
             // The first block Deflate made smaller: its first byte now says an invalid kind of Deflate block.
-            if let n = (0..<100).first(where: { ![0, 0x9300].contains(Int(b[table + $0 * 32 + 4]) | Int(b[table + $0 * 32 + 5]) << 8) }) {
+            func length(_ n: Int) -> Int { Int(b[table + n * 32 + 4]) | Int(b[table + n * 32 + 5]) << 8 }
+            if let n = (0..<100).first(where: { length($0) != 0 && length($0) != 0x9300 }) {
                 let at = u32(36) + 0x100000 + u32(table + n * 32)
                 b[at] = 0xFF
             }
